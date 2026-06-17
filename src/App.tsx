@@ -177,8 +177,17 @@ const PAYMENT_METHODS: Record<string, string> = {
 
 const cleanPhone = (phone: string): string => {
   if (!phone) return "";
+  
+  const trimmed = phone.trim();
+  const hasPlus = trimmed.startsWith('+');
+  
   // Remove all non-digits
-  let cleaned = phone.replace(/\D/g, '');
+  let cleaned = trimmed.replace(/\D/g, '');
+  
+  // If it has an explicit plus, it's an international number with an explicit country code.
+  if (hasPlus) {
+    return cleaned;
+  }
   
   // Handle double DDI (5555...)
   // If it starts with 5555 and is long, it's likely a double DDI
@@ -203,17 +212,10 @@ const cleanPhone = (phone: string): string => {
 };
 
 const isValidPhone = (phone: string): boolean => {
-  const cleaned = cleanPhone(phone);
-  // Brazilian numbers with DDI: 55 + DDD (2) + Number (8 or 9)
-  // Mobile: 55 + DDD + 9XXXXXXXX (13 digits)
-  // Landline or Mobile without the extra 9: 55 + DDD + XXXXXXXX (12 digits)
-  if (cleaned.length === 13) {
-    return cleaned.startsWith('55') && cleaned[4] === '9';
-  }
-  if (cleaned.length === 12) {
-    return cleaned.startsWith('55');
-  }
-  return false;
+  if (!phone) return false;
+  const cleaned = phone.replace(/\D/g, '');
+  // Globally, valid phone numbers have between 7 and 15 digits (E.164 standard)
+  return cleaned.length >= 7 && cleaned.length <= 15;
 };
 
 const isNameless = (name?: string): boolean => {
@@ -642,10 +644,6 @@ export default function App() {
     if (client.status === 'Lixo' || client.leads.some(l => l.status === 'Lixo')) {
       return 'lixo';
     }
-
-    // 4. Auto-detected 'Lixo' (no phone)
-    const hasValidPhone = isValidPhone(client.telefone) || client.leads.some(l => isValidPhone(l.telefone));
-    if (!hasValidPhone) return 'lixo';
 
     return null;
   };
