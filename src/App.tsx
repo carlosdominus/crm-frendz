@@ -1,0 +1,5307 @@
+import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
+import Papa from 'papaparse';
+import { 
+  Settings,
+  Save,
+  Database,
+  RefreshCw, 
+  Search, 
+  ExternalLink, 
+  Copy, 
+  CheckCircle2,
+  Clock,
+  Trash2,
+  ChevronRight,
+  X,
+  History,
+  Package,
+  Calendar,
+  Filter,
+  ChevronDown,
+  Phone,
+  Edit,
+  Key,
+  LayoutDashboard,
+  AtSign,
+  Plus,
+  TrendingUp,
+  DollarSign,
+  Users,
+  UserX,
+  UserCheck,
+  AlertCircle,
+  Hash,
+  ShoppingBag,
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { parse, getTime, startOfDay, endOfDay, startOfWeek, startOfMonth, isWithinInterval, format, differenceInHours, differenceInDays } from 'date-fns';
+import { ptBR } from 'date-fns/locale';
+import { DashboardView } from './components/DashboardView';
+
+import { 
+  auth, 
+  db, 
+  googleProvider, 
+  signInWithPopup, 
+  signOut, 
+  onAuthStateChanged, 
+  collection, 
+  doc, 
+  setDoc, 
+  deleteDoc, 
+  onSnapshot, 
+  query, 
+  orderBy,
+  where,
+  getDocFromServer,
+  User,
+  handleFirestoreError,
+  OperationType
+} from './firebase';
+
+import { Lead, Client, STATUS_THEMES, ManualSale, WhatsAppAccount, WorkspaceInvite, WorkspaceKey, ClientTag, InteractionLog } from './types';
+import { cn } from './lib/utils';
+import { generatePersonalizedMessage } from './services/gemini';
+import { 
+  BarChart, 
+  Bar, 
+  XAxis, 
+  YAxis, 
+  CartesianGrid, 
+  Tooltip, 
+  ResponsiveContainer, 
+  LineChart, 
+  Line,
+  AreaChart,
+  Area,
+  PieChart,
+  Pie,
+  Cell
+} from 'recharts';
+
+const SHEET_CSV_URL = "https://docs.google.com/spreadsheets/d/1jbIqeemboXWY7lUmfHfMGPb3m8W7KRuNPy4NEl-cu0c/export?format=csv";
+
+export const INFO_PRODUCTS = [
+  { name: "Protocolo Força Natural", commissionRate: 0.5 },
+  { name: "Protocolo da Verdade", commissionRate: 0.5 },
+  { name: "Método Nexus", commissionRate: 0.5 },
+  { name: "Diagnóstico Personalizado", commissionRate: 0.5 },
+  { name: "Bônus Especial", commissionRate: 0.5 },
+  { name: "Tônico do Cavalo", commissionRate: 0.5 },
+  { name: "Meu ProstaApp", commissionRate: 0.5 },
+];
+
+export const NUTRA_PRODUCTS = [
+  { name: "Vpower 1 pote", commissionRate: 0.23 },
+  { name: "Vpower 3 potes", commissionRate: 0.25 },
+  { name: "Vpower 6 potes", commissionRate: 0.25 },
+];
+
+const MANUAL_PRODUCTS = [...INFO_PRODUCTS, ...NUTRA_PRODUCTS];
+
+export const getManualSaleCommission = (productName: string, value: number, saleType?: 'pix' | 'payt'): number => {
+  const name = productName.toLowerCase().trim();
+  const finalValue = saleType === 'payt' ? Math.max(0, value * 0.95 - 0.99) : value;
+  
+  if (
+    name.includes("protocolo") || 
+    name.includes("força natural") || 
+    name.includes("forca natural")
+  ) {
+    return finalValue * 0.5;
+  }
+  if (
+    name.includes("diagnóstico") || 
+    name.includes("diagnostico") || 
+    name.includes("personalizado")
+  ) {
+    return finalValue * 0.5;
+  }
+  if (
+    name.includes("bônus") || 
+    name.includes("bonus") || 
+    name.includes("especial")
+  ) {
+    return finalValue * 0.5;
+  }
+  if (
+    name.includes("tônico") || 
+    name.includes("tonico") || 
+    name.includes("cavalo")
+  ) {
+    return finalValue * 0.5;
+  }
+  if (
+    name.includes("prostaapp") || 
+    name.includes("prosta app") || 
+    name.includes("meu prosta")
+  ) {
+    return finalValue * 0.5;
+  }
+  if (
+    name.includes("verdade") ||
+    name.includes("nexus")
+  ) {
+    return finalValue * 0.5;
+  }
+  
+  if (name.includes("vpower")) {
+    if (name.includes("1") || name.includes("um") || name.includes("one")) {
+      return finalValue * 0.23;
+    }
+    if (name.includes("3") || name.includes("três") || name.includes("tres") || name.includes("three")) {
+      return finalValue * 0.25;
+    }
+    if (name.includes("6") || name.includes("seis") || name.includes("six")) {
+      return finalValue * 0.25;
+    }
+  }
+  
+  if (name.includes("1 pote")) return finalValue * 0.23;
+  if (name.includes("3 potes")) return finalValue * 0.25;
+  if (name.includes("6 potes")) return finalValue * 0.25;
+
+  return finalValue * 0.5; // default for unknown/other info products
+};
+
+const PAYMENT_METHODS: Record<string, string> = {
+  "0": "Nenhum",
+  "1": "Cartão de Crédito",
+  "2": "Boleto Bancário",
+  "3": "PayPal",
+  "4": "Cartão Recorrente",
+  "5": "Gratuito",
+  "6": "Cartão Upsell",
+  "7": "Pix"
+};
+
+const cleanPhone = (phone: string): string => {
+  if (!phone) return "";
+  // Remove all non-digits
+  let cleaned = phone.replace(/\D/g, '');
+  
+  // Handle double DDI (5555...)
+  // If it starts with 5555 and is long, it's likely a double DDI
+  if (cleaned.startsWith('5555') && cleaned.length >= 14) {
+    cleaned = cleaned.substring(2);
+  }
+  
+  // Ensure it starts with 55 if it's a Brazilian number (10 or 11 digits without DDI)
+  if (cleaned.length === 10 || cleaned.length === 11) {
+    if (!cleaned.startsWith('55')) {
+      cleaned = '55' + cleaned;
+    } else {
+      // If it starts with 55 and has 11 digits, it could be DDD 55 + 9 digits (total 11)
+      // or it could be DDI 55 + DDD + 7 digits (total 11 - invalid).
+      // In Brazil, if it's 11 digits and starts with 55, it's almost always DDD 55 + 9 digits.
+      // So we add 55 DDI.
+      cleaned = '55' + cleaned;
+    }
+  }
+  
+  return cleaned;
+};
+
+const isValidPhone = (phone: string): boolean => {
+  const cleaned = cleanPhone(phone);
+  // Brazilian numbers with DDI: 55 + DDD (2) + Number (8 or 9)
+  // Mobile: 55 + DDD + 9XXXXXXXX (13 digits)
+  // Landline or Mobile without the extra 9: 55 + DDD + XXXXXXXX (12 digits)
+  if (cleaned.length === 13) {
+    return cleaned.startsWith('55') && cleaned[4] === '9';
+  }
+  if (cleaned.length === 12) {
+    return cleaned.startsWith('55');
+  }
+  return false;
+};
+
+const isNameless = (name?: string): boolean => {
+  if (!name) return true;
+  const lower = name.toLowerCase().trim();
+  return (
+    lower === 'sem nome' ||
+    lower === 'sua compra sem nome' ||
+    lower === '' ||
+    lower.startsWith('sua compra') ||
+    lower.includes('sem nome')
+  );
+};
+
+const playNotificationSound = (type: 'approved' | 'other') => {
+  try {
+    const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioContextClass) return;
+    const ctx = new AudioContextClass();
+    
+    if (type === 'approved') {
+      // Beautiful uplifting ascending chime
+      const now = ctx.currentTime;
+      
+      // Note 1 - C5
+      const osc1 = ctx.createOscillator();
+      const gain1 = ctx.createGain();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(523.25, now);
+      gain1.gain.setValueAtTime(0.12, now);
+      gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+      osc1.connect(gain1);
+      gain1.connect(ctx.destination);
+      osc1.start(now);
+      osc1.stop(now + 0.3);
+      
+      // Note 2 - E5
+      const osc2 = ctx.createOscillator();
+      const gain2 = ctx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(659.25, now + 0.08);
+      gain2.gain.setValueAtTime(0.12, now + 0.08);
+      gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+      osc2.connect(gain2);
+      gain2.connect(ctx.destination);
+      osc2.start(now + 0.08);
+      osc2.stop(now + 0.38);
+
+      // Note 3 - G5
+      const osc3 = ctx.createOscillator();
+      const gain3 = ctx.createGain();
+      osc3.type = 'sine';
+      osc3.frequency.setValueAtTime(783.99, now + 0.16);
+      gain3.gain.setValueAtTime(0.12, now + 0.16);
+      gain3.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+      osc3.connect(gain3);
+      gain3.connect(ctx.destination);
+      osc3.start(now + 0.16);
+      osc3.stop(now + 0.46);
+    } else {
+      // Clean, polite notification blip (A4 -> E4 sliding)
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(440, now);
+      osc.frequency.exponentialRampToValueAtTime(330, now + 0.12);
+      gain.gain.setValueAtTime(0.12, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    }
+  } catch (e) {
+    console.error("Erro ao reproduzir som de notificação:", e);
+  }
+};
+
+const PT_NAMES = new Set([
+  // First names (unaccented, lowercase)
+  "joao", "jose", "maria", "ana", "pedro", "paulo", "lucas", "mateus", "marcos", 
+  "ricardo", "roberto", "edmilson", "edimilson", "edimar", "francisco", "antonio", "luiz", "luis",
+  "carlos", "marcelo", "roger", "rogerio", "cleano", "cleon", "claudio", "bruno", "felipe", 
+  "rafael", "thiago", "tiago", "rodrigo", "anderson", "andre", "fabricio", "fabio", 
+  "renato", "gabriel", "daniel", "gustavo", "fernando", "alexandre", "otavio", "juliana", "leticia", 
+  "beatriz", "camila", "amanda", "fernanda", "aline", "patricia", "patricio", "sandra", 
+  "regina", "solange", "oswaldo", "osvaldo", "valdir", "vitor", "victor", "walter", "valdemar", 
+  "sebastiao", "manoel", "manuel", "gilberto", "joselito", "jeferson", "jefferson", "jean", "jamil", 
+  "jackson", "ademir", "adriano", "alan", "alberto", "aldo", "alex", "alfredo", "alonso", "alvaro", 
+  "amadeu", "americo", "amilcar", "angelo", "ari", "arlindo", "armando", 
+  "arnaldo", "artur", "arthur", "ary", "augusto", "aurelio", "benito", "bento", "bernardo", "caio", 
+  "camilo", "celso", "cesar", "cicero", "clodoaldo", "cristiano", "darci", "darcio", "david", 
+  "deivid", "denis", "derek", "diego", "diogo", "dirceu", "ivaldo", "edilson", "edison", "edon", "edvaldo", 
+  "eduardo", "elias", "eliseu", "elizer", "elson", "elton", "emanoel", "emerson", "emilio", "enias", 
+  "enrique", "enzo", "erivaldo", "ernesto", "esdras", "estevao", "eurico", "evaldo", "everaldo", 
+  "everton", "expedito", "ezequiel", "fabiano", "fausto", "felicio", "feliphe", "felipi", "felix", 
+  "ferdinando", "filipe", "firmino", "flacio", "flavio", "genivaldo", "geraldo", "gerson", 
+  "giovane", "giovanni", "givaldo", "glauber", "gleison", "guilherme", "hamilton", "heitor", "helio", 
+  "henrique", "hercules", "hermes", "hugo", "ian", "igor", "isac", "isaac", "isaias", 
+  "ismael", "israel", "itamar", "valdo", "ivan", "ivanildo", "jailson", "jaelson", "jaime", "jair", "jandir", 
+  "januario", "jarbas", "jayme", "joaquim", "jobert", "jonas", "jonathan", "jorge", "josias", 
+  "josue", "juarez", "julio", "jurandir", "kleber", "laercio", "lauro", "lazaro", 
+  "leandro", "leonardo", "leone", "leopold", "leopoldo", "lineu", "luciano", "marcel", "marcio", 
+  "marco", "marcus", "mario", "marlon", "mauch", "mauricio", "mauro", "messias", "miguel", "milton", 
+  "moacir", "moises", "murilo", "natan", "natanael", "nelson", "nestor", "newton", "nicolas", "nilson", 
+  "nilton", "nivaldo", "odair", "orlando", "oscar", "osmar", "otoniel", "oziel", "pablo", 
+  "patrique", "patrick", "paulo", "pedro", "plinio", "queiroz", "raimundo", "ralf", "ralph", 
+  "ramon", "randal", "raphael", "reginaldo", "reinaldo", "renan", "renato", "rivaldo", 
+  "robson", "rodolfo", "ronald", "ronaldo", "ronildo", "ronny", "roni", "rony", "roque", "rubens", 
+  "rui", "ruy", "samuel", "sandro", "saulo", "sergio", "severino", "sidnei", "sidney", "silas", 
+  "silveira", "silvestre", "silvio", "tales", "tarcisio", "tasso", "taylor", "teo", "teodoro", 
+  "tito", "tomas", "tony", "ubirajara", "valdemir", "valdomiro", "vanderson", "vanderlei", 
+  "vanderley", "vasco", "vicente", "vinicius", "vagner", "wagner", "washington", "wellingthon", 
+  "wellington", "wendel", "wendell", "werner", "wesley", "william", "willian", "wilson", "yasmin", "yuri",
+  "eliano", "delaceli",
+
+  // Surnames (unaccented, lowercase)
+  "silva", "santos", "oliveira", "souza", "sousa", "ferreira", "alves", "pereira", "gomes", "ribeiro", 
+  "carvalho", "cardoso", "rodrigues", "martins", "costa", "lopes", "araujo", "melo", "barbosa", 
+  "pinto", "bezerra", "cavalcante", "magalhaes", "valentim", "damiao", "chagas", "cabral", 
+  "nascimento", "moreira", "cunha", "machado", "asis", "assis", "freire", "bernardo", "borges", "camargo", 
+  "castro", "dias", "duarte", "freitas", "guimaraes", "lima", "monteiro", "nunes", "pinheiro", 
+  "ramos", "rocha", "santana", "teixeira", "vieira", "passos", "marques", "xavier", "guedes", "farias", 
+  "mendes", "viana", "medeiros", "soares", "nogueira", "cruz", "brito", "neves", "fonseca", "furtado", 
+  "lins", "siqueira", "andrade", "antunes", "azevedo", "bandeira", "barros", "bastos", "batista", "bello", 
+  "belo", "bicalho", "braga", "brandao", "caetano", "caldeira", "campos", "carneiro", "coelho", "coimbra", 
+  "correia", "cortes", "cortez", "coutinho", "couto", "delgado", "domingues", "esteves", "fagundes", 
+  "faria", "feliciano", "fernandes", "ferrao", "figueiredo", "filho", "fontes", "fraga", "franco", 
+  "galvao", "garcia", "gonalves", "goncalves", "gouveia", "guerra", "henriques", "jesus", "jorge", 
+  "lacerda", "leal", "leite", "leme", "lobo", "maciel", "maia", "malta", "marinho", "mascarenhas", 
+  "mattos", "matos", "maximo", "meireles", "mello", "mendonca", "menezes", "mesquita", "miranda", 
+  "moraes", "morais", "mota", "motta", "moura", "netto", "neto", "nobre", "novais", "novaes", 
+  "ortiz", "pacheco", "paiva", "paixao", "paranhos", "paula", "pedrosa", "pedroso", "peixoto", "penha", 
+  "penteado", "pessoa", "pires", "porto", "prado", "ramalho", "rangel", "reis", "resende", "rezende", 
+  "rios", "sa", "salgado", "salles", "sales", "sampaio", "sanches", "saraiva", "seixas", "senna", 
+  "sena", "simao", "simoes", "sobrio", "sobral", "tavares", "teles", "theodoro", "toledo", "torres", 
+  "valente", "vales", "vargas", "vasconcelos", "vaz", "veiga", "vellozo", "veloso", "vilela", "villa", 
+  "vila", "zardo",
+
+  // Common descriptive words
+  "sucata", "mecanica", "mecanico", "comercio", "construcao", "vendas", "oficina", "pintor"
+]);
+
+const JUNK_WORDS = new Set(['ltda', 'tda', 'me', 'eireli', 'xp', 'online', 'sp', 'mg', 'br', 'com', 'adm', 'contato', 'web', 'site']);
+
+const segmentWord = (rawWord: string): string[] => {
+  const wordLower = rawWord.toLowerCase();
+  
+  // If the word itself is already in the dictionary or is very short, return as is
+  if (PT_NAMES.has(wordLower) || wordLower.length < 5) {
+    return [wordLower];
+  }
+  
+  const memo = new Map<number, { words: string[], score: number }>();
+  
+  const solve = (index: number): { words: string[], score: number } => {
+    if (index === wordLower.length) {
+      return { words: [], score: 0 };
+    }
+    if (memo.has(index)) {
+      return memo.get(index)!;
+    }
+    
+    let bestResult: { words: string[], score: number } | null = null;
+    
+    // We try to match a name from PT_NAMES starting at index, with length from 15 down to 3
+    for (let len = Math.min(15, wordLower.length - index); len >= 3; len--) {
+      const candidate = wordLower.substring(index, index + len);
+      if (PT_NAMES.has(candidate)) {
+        const next = solve(index + len);
+        const currentScore = len * len + next.score;
+        if (!bestResult || currentScore > bestResult.score) {
+          bestResult = {
+            words: [candidate, ...next.words],
+            score: currentScore
+          };
+        }
+      }
+    }
+    
+    // Also try common Portuguese conjunctions like 'de', 'da', 'do', 'e'
+    for (const conj of ['de', 'da', 'do', 'e']) {
+      if (wordLower.startsWith(conj, index)) {
+        const next = solve(index + conj.length);
+        const currentScore = conj.length * conj.length + next.score;
+        if (!bestResult || currentScore > bestResult.score) {
+          bestResult = {
+            words: [conj, ...next.words],
+            score: currentScore
+          };
+        }
+      }
+    }
+    
+    // Fallback: match 1 character as unmatched
+    {
+      const candidate = wordLower.substring(index, index + 1);
+      const next = solve(index + 1);
+      const currentScore = next.score; // 0 score for unmatched to maximize dictionary matches
+      if (!bestResult || currentScore >= bestResult.score) {
+        bestResult = {
+          words: [candidate, ...next.words],
+          score: currentScore
+        };
+      }
+    }
+    
+    memo.set(index, bestResult!);
+    return bestResult!;
+  };
+  
+  const rawSegments = solve(0).words;
+  
+  // Post-processing: merge contiguous unmatched blocks
+  const finalSegments: string[] = [];
+  let currentUnmatched = '';
+  
+  const isDict = (seg: string): boolean => {
+    return (PT_NAMES.has(seg) && seg.length >= 3) || ['de', 'da', 'do', 'e'].includes(seg);
+  };
+  
+  for (const seg of rawSegments) {
+    if (isDict(seg)) {
+      if (currentUnmatched) {
+        finalSegments.push(currentUnmatched);
+        currentUnmatched = '';
+      }
+      finalSegments.push(seg);
+    } else {
+      currentUnmatched += seg;
+    }
+  }
+  if (currentUnmatched) {
+    finalSegments.push(currentUnmatched);
+  }
+  
+  return finalSegments;
+};
+
+const getNameFromEmail = (email?: string): string => {
+  if (!email) return '';
+  const username = email.split('@')[0].toLowerCase();
+  
+  // Replace symbols like dots, underscores, hyphens, and numbers with spaces
+  const cleaned = username.replace(/[0-9._-]+/g, ' ').trim();
+  const tokens = cleaned.split(/\s+/);
+  
+  const allWords: string[] = [];
+  
+  for (const token of tokens) {
+    if (!token) continue;
+    const pieces = segmentWord(token);
+    for (const piece of pieces) {
+      if (piece) {
+        allWords.push(piece);
+      }
+    }
+  }
+  
+  // Filter out known junk words
+  const filteredWords = allWords.filter(word => !JUNK_WORDS.has(word.toLowerCase()));
+  
+  // If we filtered out everything, fallback to the first word of the original cleaned string
+  if (filteredWords.length === 0) {
+    const firstToken = tokens[0];
+    return firstToken ? firstToken.charAt(0).toUpperCase() + firstToken.slice(1) : '';
+  }
+  
+  return filteredWords
+    .map(word => {
+      const lower = word.toLowerCase();
+      if (['de', 'da', 'do', 'das', 'dos', 'e'].includes(lower)) {
+        return lower;
+      }
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(' ');
+};
+
+const cleanCustomerName = (name: string, email?: string): string => {
+  if (!name) return '';
+  const trimmed = name.trim();
+  const lower = trimmed.toLowerCase();
+  
+  if (lower === 'do uglasw mendes' || lower === 'uglasw mendes') {
+    return 'Douglas Mendes';
+  }
+  
+  if (lower === 'rob e rtaf' || (email && email.toLowerCase().trim() === 'robertaf1704@hotmail.com')) {
+    return 'Roberta';
+  }
+  
+  return trimmed;
+};
+
+const determineActiveStatus = (leads: Lead[]): string => {
+  if (!leads || leads.length === 0) return 'Sem status';
+  
+  const sorted = [...leads].sort((a, b) => b.timestamp - a.timestamp);
+  const mostRecent = sorted[0];
+  
+  if (sorted.length === 1) return mostRecent.status;
+  
+  // Find leads belonging to the SAME checkout session as the most recent checkout:
+  // - Same non-empty codPay, OR
+  // - Same product name AND timeframe <= 2 hours (7200000 ms)
+  const sessionLeads = sorted.filter(l => {
+    if (mostRecent.codPay && l.codPay && mostRecent.codPay === l.codPay) {
+      return true;
+    }
+    const isSameProduct = mostRecent.produto && l.produto && mostRecent.produto.toLowerCase().trim() === l.produto.toLowerCase().trim();
+    const isCloseInTime = Math.abs(mostRecent.timestamp - l.timestamp) <= 7200000;
+    return isSameProduct && isCloseInTime;
+  });
+  
+  // Status priority (higher priority wins within the same checkout session)
+  const statusPriority: Record<string, number> = {
+    'Aprovado': 100,
+    'Reembolsado': 90,
+    'Cancelado': 80,
+    'Recusado': 80,
+    'Pendente': 70,
+    'Expirado': 50,
+    'Carrinho Abandonado': 40,
+    'Lixo': 10,
+  };
+  
+  let bestLead = mostRecent;
+  let maxPriority = statusPriority[mostRecent.status] || 0;
+  
+  for (const lead of sessionLeads) {
+    const priority = statusPriority[lead.status] || 0;
+    if (priority > maxPriority) {
+      maxPriority = priority;
+      bestLead = lead;
+    }
+  }
+  
+  return bestLead.status;
+};
+
+export default function App() {
+  const [clients, setClients] = useState<Client[]>([]);
+  const [top10Copied, setTop10Copied] = useState(false);
+  const seenLeadIdsRef = useRef<Set<string>>(new Set());
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
+  const deferredSearchTerm = useDeferredValue(searchTerm);
+  const [selectedClient, setSelectedClient] = useState<Client | null>(null);
+  const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
+  const [generatedMessage, setGeneratedMessage] = useState<string | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [filterType, setFilterType] = useState<'all' | 'today' | 'week' | 'month' | 'custom'>('all');
+  const [customStartDate, setCustomStartDate] = useState<string>("");
+  const [customEndDate, setCustomEndDate] = useState<string>("");
+  const [showFilterMenu, setShowFilterMenu] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [activeSettingsTab, setActiveSettingsTab] = useState<'general' | 'partners'>('general');
+  const [webhookUrl, setWebhookUrl] = useState(() => localStorage.getItem('crm_webhook_url') || "");
+  const [sheetSyncUrl, setSheetSyncUrl] = useState(() => localStorage.getItem('crm_sheet_sync_url') || "");
+  const [sheetCsvUrl, setSheetCsvUrl] = useState(() => localStorage.getItem('crm_sheet_csv_url') || SHEET_CSV_URL);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [view, setView] = useState<'crm' | 'dashboard' | 'followup'>('crm');
+  // Dashboard Subtabs & Date Filters
+  const [activeDashSubTab, setActiveDashSubTab] = useState<'vendas' | 'relatorios' | 'leads' | 'tabela'>('vendas');
+  const [dashDateFilter, setDashDateFilter] = useState<'7' | '15' | '30' | '60' | '90' | 'all' | 'custom'>('all');
+  const [dashStartDate, setDashStartDate] = useState<string>("");
+  const [dashEndDate, setDashEndDate] = useState<string>("");
+  const [dashShowUtms, setDashShowUtms] = useState<boolean>(false);
+  // Follow-up state definitions
+  const [followupMode, setFollowupMode] = useState<'automatic' | 'manual'>('automatic');
+  const [manualSearchQuery, setManualSearchQuery] = useState("");
+  const [selectedManualClient, setSelectedManualClient] = useState<any | null>(null);
+  const [manualFollowupDate, setManualFollowupDate] = useState("");
+  const [manualFollowupObservacao, setManualFollowupObservacao] = useState("");
+  const [editingFollowupId, setEditingFollowupId] = useState<string | null>(null);
+  const [editingFollowupDate, setEditingFollowupDate] = useState("");
+  const [editingFollowupObservacao, setEditingFollowupObservacao] = useState("");
+  const [manualFollowups, setManualFollowups] = useState<any[]>([]);
+
+  // Client edit states
+  const [isEditingClientDetails, setIsEditingClientDetails] = useState(false);
+  const [editClientName, setEditClientName] = useState("");
+  const [editClientEmail, setEditClientEmail] = useState("");
+  const [editClientPhone, setEditClientPhone] = useState("");
+
+  const [whatsappAccounts, setWhatsappAccounts] = useState<WhatsAppAccount[]>([]);
+  const [clientExtraData, setClientExtraData] = useState<Record<string, { trackingCode?: string; assignedWhatsappId?: string; tag?: string; nome?: string; email?: string; telefone?: string }>>({});
+  const [showWhatsappManager, setShowWhatsappManager] = useState(false);
+  const [isSavingWhatsapp, setIsSavingWhatsapp] = useState(false);
+  const [whatsappForm, setWhatsappForm] = useState({
+    name: "",
+    origin: "",
+    color: "#25D366",
+    phoneNumber: "",
+    identifier: ""
+  });
+
+  useEffect(() => {
+    setIsEditingClientDetails(false);
+  }, [selectedClient]);
+
+  const getClientTag = (client: Client) => {
+    // 1. Manual tag from Firestore (highest priority)
+    const manualTag = clientTags[client.key];
+    if (manualTag) return manualTag;
+
+    // 1.1 Support tag from clientExtraData if present (potential legacy location)
+    const extraTag = clientExtraData[client.key]?.tag;
+    if (extraTag) {
+      let t = extraTag;
+      if (t === 'feito' || t === 'contato enviado') t = 'vendido';
+      if (t === 'entrar em contato' || t === 'pendente') t = 'reloginho';
+      return t as ClientTag;
+    }
+
+    // 2. Automatic 'Vendido' detection (ONLY if they have MANUAL sales recorded)
+    // This ensures that approved leads from the spreadsheet still show "Enviar Msg"
+    // until a manual interaction/sale is logged.
+    if (client.manualSales && client.manualSales.length > 0) return 'vendido';
+
+    // 3. Explicit 'Lixo' status in Spreadsheet
+    if (client.status === 'Lixo' || client.leads.some(l => l.status === 'Lixo')) {
+      return 'lixo';
+    }
+
+    // 4. Auto-detected 'Lixo' (no phone)
+    const hasValidPhone = isValidPhone(client.telefone) || client.leads.some(l => isValidPhone(l.telefone));
+    if (!hasValidPhone) return 'lixo';
+
+    return null;
+  };
+  
+  // Auth and Workspace state
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [effectiveWorkspaceId, setEffectiveWorkspaceId] = useState<string | null>(null);
+  const [effectiveOwnerEmail, setEffectiveOwnerEmail] = useState<string | null>(null);
+  
+  // Method 1: Email Invites (legacy/fallback)
+  const [myInvites, setMyInvites] = useState<WorkspaceInvite[]>([]);
+  const [mySentInvites, setMySentInvites] = useState<WorkspaceInvite[]>([]);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [isInviting, setIsInviting] = useState(false);
+
+  const [myOwnWorkspaceKey, setMyOwnWorkspaceKey] = useState<string | null>(null);
+  const [domainAccessEnabled, setDomainAccessEnabled] = useState(false);
+  const [activePartnerKey, setActivePartnerKey] = useState<string | null>(() => localStorage.getItem('crm_partner_key'));
+  const [domainWorkspaceData, setDomainWorkspaceData] = useState<WorkspaceKey | null>(null);
+  const [partnerWorkspaceData, setPartnerWorkspaceData] = useState<WorkspaceKey | null>(null);
+  const [accessKeyInput, setAccessKeyInput] = useState("");
+  const [isGeneratingKey, setIsGeneratingKey] = useState(false);
+  const [isLinkingKey, setIsLinkingKey] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+
+  // 1. Auth State
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      if (!u) {
+        setEffectiveWorkspaceId(null);
+        setEffectiveOwnerEmail(null);
+        setAuthReady(true);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // 1.1 Sync my own workspace key from Firestore
+  useEffect(() => {
+    if (!user) return;
+    const unsub = onSnapshot(doc(db, 'workspaceConfig', user.uid), (snap) => {
+      if (snap.exists()) {
+        const data = snap.data();
+        setMyOwnWorkspaceKey(data.key);
+        setDomainAccessEnabled(!!data.domainAccessEnabled);
+      }
+    });
+    return () => unsub();
+  }, [user]);
+
+  // 1.2 Sync active partner workspace data if a key is present
+  useEffect(() => {
+    if (!activePartnerKey) {
+      setPartnerWorkspaceData(null);
+      return;
+    }
+
+    const unsub = onSnapshot(doc(db, 'workspaceKeys', activePartnerKey), (snap) => {
+      if (snap.exists()) {
+        const data = snap.data() as WorkspaceKey;
+        setPartnerWorkspaceData(data);
+      } else {
+        setPartnerWorkspaceData(null);
+        setActivePartnerKey(null);
+        localStorage.removeItem('crm_partner_key');
+      }
+    });
+    return () => unsub();
+  }, [activePartnerKey]);
+
+  // 2. Domain Discovery (Auto-connect teammate)
+  useEffect(() => {
+    if (!user || activePartnerKey) {
+      setDomainWorkspaceData(null);
+      return;
+    }
+    
+    const emailDomain = user.email?.split('@')[1];
+    if (!emailDomain || emailDomain === 'gmail.com' || emailDomain === 'outlook.com' || emailDomain === 'hotmail.com') return;
+
+    const unsub = onSnapshot(doc(db, 'domainWorkspaces', emailDomain), (snap) => {
+      if (snap.exists()) {
+        const data = snap.data() as WorkspaceKey;
+        // If it's not my own workspace, set it as domain workspace
+        if (data.ownerUid !== user.uid) {
+          setDomainWorkspaceData(data);
+        } else {
+          setDomainWorkspaceData(null);
+        }
+      } else {
+        setDomainWorkspaceData(null);
+      }
+    });
+    return () => unsub();
+  }, [user, activePartnerKey]);
+
+  // 2.5 Auto-provision partnership record for Domain Discovery colleagues to pass Security Rules
+  useEffect(() => {
+    if (!user || !domainWorkspaceData) return;
+    
+    const autoRegisterPartnership = async () => {
+      try {
+        const partnershipId = `${domainWorkspaceData.ownerUid}_${user.uid}`;
+        await setDoc(doc(db, 'partnerships', partnershipId), {
+          ownerUid: domainWorkspaceData.ownerUid,
+          ownerEmail: domainWorkspaceData.ownerEmail,
+          partnerUid: user.uid,
+          partnerEmail: user.email,
+          keyUsed: domainWorkspaceData.key,
+          connectedAt: new Date().toISOString()
+        }, { merge: true });
+        console.log("Auto-provisioned partnership record for domain auto-match:", partnershipId);
+      } catch (err) {
+        console.error("Failed to auto-provision partnership for security rules:", err);
+      }
+    };
+
+    autoRegisterPartnership();
+  }, [user, domainWorkspaceData]);
+
+  // 3. Determine Effective Workspace
+  useEffect(() => {
+    if (!user) return;
+
+    // Priority 1: Manual Access Key
+    if (partnerWorkspaceData) {
+      setEffectiveWorkspaceId(partnerWorkspaceData.ownerUid);
+      setEffectiveOwnerEmail(partnerWorkspaceData.ownerEmail);
+      setAuthReady(true);
+      return;
+    }
+
+    // Priority 2: Domain Auto-Match
+    if (domainWorkspaceData) {
+      setEffectiveWorkspaceId(domainWorkspaceData.ownerUid);
+      setEffectiveOwnerEmail(domainWorkspaceData.ownerEmail);
+      setAuthReady(true);
+      return;
+    }
+
+    // Priority 3: Legacy Invites
+    const activeInvite = myInvites.find(i => i.status === 'accepted' || i.inviteeEmail === user.email);
+    if (activeInvite) {
+      setEffectiveWorkspaceId(activeInvite.ownerUid);
+      setEffectiveOwnerEmail(activeInvite.ownerEmail);
+    } else {
+      setEffectiveWorkspaceId(user.uid);
+      setEffectiveOwnerEmail(user.email);
+    }
+    setAuthReady(true);
+  }, [user, partnerWorkspaceData, domainWorkspaceData, myInvites]);
+
+  // 4. Logic for Domain Access & Keys
+  const generateWorkspaceKey = async () => {
+    if (!user) return;
+    setIsGeneratingKey(true);
+    try {
+      const emailDomain = user.email?.split('@')[1] || "";
+      const newKey = `DOM-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+      const payload: WorkspaceKey = {
+        key: newKey,
+        ownerUid: user.uid,
+        ownerEmail: user.email!,
+        ownerDomain: emailDomain,
+        domainAccessEnabled: domainAccessEnabled,
+        createdAt: new Date().toISOString()
+      };
+      
+      await setDoc(doc(db, 'workspaceKeys', newKey), payload);
+      await setDoc(doc(db, 'workspaceConfig', user.uid), { 
+        key: newKey, 
+        domainAccessEnabled, 
+        ownerDomain: emailDomain 
+      }, { merge: true });
+      
+      setMyOwnWorkspaceKey(newKey);
+    } catch (e) {
+      console.error("Erro ao gerar chave:", e);
+      handleFirestoreError(e, OperationType.WRITE, `workspaceKeys/${user.uid}`);
+    } finally {
+      setIsGeneratingKey(false);
+    }
+  };
+
+  const toggleDomainAccess = async (enabled: boolean) => {
+    if (!user) return;
+    
+    let keyToUse = myOwnWorkspaceKey;
+    
+    // If enabling and no key exists, generate one first
+    if (enabled && !keyToUse) {
+      setIsGeneratingKey(true);
+      try {
+        const emailDomain = user.email?.split('@')[1] || "";
+        const newKey = `DOM-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+        const payload: WorkspaceKey = {
+          key: newKey,
+          ownerUid: user.uid,
+          ownerEmail: user.email!,
+          ownerDomain: emailDomain,
+          domainAccessEnabled: true, // We are enabling it now
+          createdAt: new Date().toISOString()
+        };
+        
+        await setDoc(doc(db, 'workspaceKeys', newKey), payload);
+        await setDoc(doc(db, 'workspaceConfig', user.uid), { 
+          key: newKey, 
+          domainAccessEnabled: true, 
+          ownerDomain: emailDomain 
+        }, { merge: true });
+        
+        // Also add to domainWorkspaces
+        if (emailDomain) {
+          await setDoc(doc(db, 'domainWorkspaces', emailDomain), payload);
+        }
+        
+        setMyOwnWorkspaceKey(newKey);
+        setDomainAccessEnabled(true);
+        setIsGeneratingKey(false);
+        return; // Success, already toggled
+      } catch (e) {
+        console.error("Erro ao gerar chave automática:", e);
+        handleFirestoreError(e, OperationType.WRITE, `workspaceConfig/${user.uid}`);
+        setIsGeneratingKey(false);
+        return;
+      }
+    }
+
+    if (!keyToUse) return;
+
+    setDomainAccessEnabled(enabled);
+    const domain = user.email?.split('@')[1];
+    if (!domain) return;
+
+    try {
+      if (enabled) {
+        const payload: WorkspaceKey = {
+          key: keyToUse,
+          ownerUid: user.uid,
+          ownerEmail: user.email!,
+          ownerDomain: domain,
+          domainAccessEnabled: true,
+          createdAt: new Date().toISOString()
+        };
+        await setDoc(doc(db, 'domainWorkspaces', domain), payload);
+      } else {
+        await deleteDoc(doc(db, 'domainWorkspaces', domain));
+      }
+      await setDoc(doc(db, 'workspaceConfig', user.uid), { domainAccessEnabled: enabled }, { merge: true });
+      
+      // Sync update to the key itself too
+      await setDoc(doc(db, 'workspaceKeys', keyToUse), { domainAccessEnabled: enabled }, { merge: true });
+    } catch (e) {
+      console.error("Erro ao alternar domain access:", e);
+      handleFirestoreError(e, OperationType.WRITE, `domainWorkspaces/${domain}`);
+    }
+  };
+
+  const redeemAccessKey = async () => {
+    if (!accessKeyInput) return;
+    setIsLinkingKey(true);
+    setKeyError(null);
+    try {
+      const key = accessKeyInput.trim().toUpperCase();
+      const snap = await getDocFromServer(doc(db, 'workspaceKeys', key));
+      
+      if (snap.exists()) {
+        const data = snap.data() as WorkspaceKey;
+        if (data.ownerUid === user?.uid) {
+          setKeyError("Você não pode conectar na sua própria chave.");
+          return;
+        }
+        setActivePartnerKey(key);
+        localStorage.setItem('crm_partner_key', key);
+        
+        // Record partnership in Firestore for security rules
+        if (user) {
+          await setDoc(doc(db, 'partnerships', `${data.ownerUid}_${user.uid}`), {
+            ownerUid: data.ownerUid,
+            ownerEmail: data.ownerEmail,
+            partnerUid: user.uid,
+            partnerEmail: user.email,
+            keyUsed: key,
+            connectedAt: new Date().toISOString()
+          });
+        }
+
+        setAccessKeyInput("");
+        setPartnerWorkspaceData(data);
+      } else {
+        setKeyError("Chave de acesso inválida ou expirada.");
+      }
+    } catch (e) {
+      console.error("Erro ao resgatar chave:", e);
+      setKeyError("Erro ao verificar chave. Tente novamente.");
+    } finally {
+      setIsLinkingKey(false);
+    }
+  };
+
+  const disconnectWorkspace = () => {
+    setActivePartnerKey(null);
+    localStorage.removeItem('crm_partner_key');
+    setPartnerWorkspaceData(null);
+  };
+
+  // Listen for invites SENT by the logged-in user
+  useEffect(() => {
+    if (!user) return;
+    const q = query(collection(db, 'invites'), where('ownerUid', '==', user.uid));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      setMySentInvites(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as WorkspaceInvite)));
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  const sendInvite = async () => {
+    if (!user || !inviteEmail) return;
+    setIsInviting(true);
+    const inviteId = Math.random().toString(36).substring(2, 15);
+    try {
+      await setDoc(doc(db, 'invites', inviteId), {
+        id: inviteId,
+        ownerEmail: user.email,
+        ownerUid: user.uid,
+        inviteeEmail: inviteEmail.toLowerCase().trim(),
+        status: 'accepted', // Auto-accepted for now to simplify
+        createdAt: new Date().toISOString()
+      });
+      setInviteEmail("");
+    } catch (e) {
+      console.error("Erro ao enviar convite:", e);
+    } finally {
+      setIsInviting(false);
+    }
+  };
+
+  const removeInvite = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'invites', id));
+    } catch (e) {
+      console.error("Erro ao remover convite:", e);
+    }
+  };
+
+  const handleLogin = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error: any) {
+      console.error("Erro ao fazer login:", error);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await signOut(auth);
+      setEffectiveWorkspaceId(null);
+    } catch (error) {
+      console.error("Erro ao fazer logout:", error);
+    }
+  };
+
+  // Pagination state
+  const [visibleCount, setVisibleCount] = useState(50);
+  const tableContainerRef = useRef<HTMLDivElement>(null);
+  const salesTableRef = useRef<HTMLDivElement>(null);
+
+  // Manual Sales state
+  const [manualSales, setManualSales] = useState<ManualSale[]>([]);
+
+  useEffect(() => {
+    if (!authReady || !effectiveWorkspaceId) {
+      if (!user && authReady) {
+        const saved = localStorage.getItem('crm_manual_sales');
+        if (saved) {
+          const parsed = JSON.parse(saved) as ManualSale[];
+          const recalculated = parsed.map(s => ({
+            ...s,
+            commission: getManualSaleCommission(s.productName, s.value, s.saleType || 'pix')
+          }));
+          setManualSales(recalculated);
+        } else {
+          setManualSales([]);
+        }
+      }
+      return;
+    }
+
+    const q = query(collection(db, `users/${effectiveWorkspaceId}/sales`), orderBy('timestamp', 'desc'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const sales = snapshot.docs.map(doc => {
+        const data = doc.data() as ManualSale;
+        return {
+          ...data,
+          commission: getManualSaleCommission(data.productName, data.value, data.saleType || 'pix')
+        };
+      });
+      setManualSales(sales);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, `users/${effectiveWorkspaceId}/sales`);
+    });
+
+    return () => unsubscribe();
+  }, [authReady, user, effectiveWorkspaceId]);
+
+  const [showAddSaleModal, setShowAddSaleModal] = useState(false);
+  const [editingSaleId, setEditingSaleId] = useState<string | null>(null);
+  const [saleForm, setSaleForm] = useState({
+    category: 'info' as 'info' | 'nutra',
+    productName: "Protocolo Força Natural",
+    value: "",
+    date: format(new Date(), 'yyyy-MM-dd'),
+    time: format(new Date(), 'HH:mm'),
+    saleType: 'pix' as 'pix' | 'payt'
+  });
+
+  // Filter states
+  const [statusFilter, setStatusFilter] = useState<string[]>([]);
+  const [tagFilter, setTagFilter] = useState<string[]>([]);
+  const [showOnlyManualSales, setShowOnlyManualSales] = useState(false);
+  const [showUtms, setShowUtms] = useState(false);
+
+  // Hook to handle synchronization between scrolls is no longer needed as we'll use a single container
+  // with native scrollbars.
+  
+  // Tagging state
+  useEffect(() => {
+    if (!authReady || !effectiveWorkspaceId) {
+      setClientExtraData({});
+      return;
+    }
+
+    const unsubscribe = onSnapshot(collection(db, `users/${effectiveWorkspaceId}/clientData`), (snapshot) => {
+      const pStatuses: Record<string, any> = {};
+      const pCounts: Record<string, number> = {};
+      const extraData: Record<string, any> = {};
+      
+      snapshot.docs.forEach(doc => {
+        const data = doc.data();
+        if (data.paymentStatus) {
+          pStatuses[data.clientKey] = {
+            status: data.paymentStatus,
+            updatedAt: data.paymentStatusUpdatedAt
+          };
+        }
+        if (data.potsCount) {
+          pCounts[data.clientKey] = data.potsCount;
+        }
+        
+        // Legacy tag support: if tag exists in clientData, we'll keep it in extraData
+        // and we might need to sync it to clientTags state elsewhere
+        extraData[data.clientKey] = data;
+      });
+      
+      setPaymentStatuses(pStatuses);
+      setPotsCounts(pCounts);
+      setClientExtraData(extraData);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, `users/${effectiveWorkspaceId}/clientData`);
+    });
+
+    return () => unsubscribe();
+  }, [authReady, effectiveWorkspaceId]);
+
+  const addInteractionLog = async (clientKey: string, type: InteractionLog['type'], content: string) => {
+    if (!user || !effectiveWorkspaceId) return;
+    try {
+      const logRef = doc(collection(db, `users/${effectiveWorkspaceId}/history`));
+      await setDoc(logRef, {
+        clientKey,
+        type,
+        content,
+        timestamp: new Date().toISOString()
+      });
+    } catch (e) {
+      console.error("Erro ao salvar log:", e);
+    }
+  };
+
+  const updatePaymentStatus = async (clientKey: string, status: 'link_enviado' | 'pix_enviado' | 'boleto_enviado' | null) => {
+    if (!user || !effectiveWorkspaceId) return;
+    try {
+      const docRef = doc(db, `users/${effectiveWorkspaceId}/clientData`, clientKey);
+      const now = new Date().toISOString();
+      await setDoc(docRef, {
+        clientKey,
+        paymentStatus: status,
+        paymentStatusUpdatedAt: now,
+        updatedAt: now
+      }, { merge: true });
+      
+      if (status) {
+        addInteractionLog(clientKey, 'payment_status_change', `Status de pagamento alterado para: ${status.replace('_', ' ')}`);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${effectiveWorkspaceId}/clientData/${clientKey}`);
+    }
+  };
+
+  const updatePotsCount = async (clientKey: string, count: number) => {
+    if (!user || !effectiveWorkspaceId) return;
+    try {
+      const docRef = doc(db, `users/${effectiveWorkspaceId}/clientData`, clientKey);
+      await setDoc(docRef, {
+        clientKey,
+        potsCount: count,
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${effectiveWorkspaceId}/clientData/${clientKey}`);
+    }
+  };
+
+  useEffect(() => {
+    if (!authReady || !effectiveWorkspaceId) {
+      setWhatsappAccounts([]);
+      return;
+    }
+
+    const q = query(collection(db, `users/${effectiveWorkspaceId}/whatsappAccounts`), orderBy('createdAt', 'desc'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const accounts = snapshot.docs.map(doc => doc.data() as WhatsAppAccount);
+      setWhatsappAccounts(accounts);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, `users/${effectiveWorkspaceId}/whatsappAccounts`);
+    });
+
+    return () => unsubscribe();
+  }, [authReady, effectiveWorkspaceId]);
+
+  const saveWhatsappAccount = async () => {
+    if (!user || !effectiveWorkspaceId) return;
+    
+    if (!whatsappForm.name || !whatsappForm.identifier) {
+      alert("Por favor, preencha o Nome e o ID (Número p/ Ícone).");
+      return;
+    }
+
+    setIsSavingWhatsapp(true);
+    const id = (whatsappForm as any).id || Math.random().toString(36).substr(2, 9);
+    const newAcc: WhatsAppAccount = {
+      ...whatsappForm,
+      id
+    } as WhatsAppAccount;
+
+    try {
+      await setDoc(doc(db, `users/${effectiveWorkspaceId}/whatsappAccounts`, id), {
+        ...newAcc,
+        createdAt: new Date().toISOString()
+      });
+      setWhatsappForm({
+        name: "",
+        origin: "",
+        color: "#25D366",
+        phoneNumber: "",
+        identifier: ""
+      });
+      // Don't close immediately so user can see it's done if they have more to add? 
+      // Actually common pattern is to just keep it open or show success.
+      // Let's just reset the form and show the list.
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${effectiveWorkspaceId}/whatsappAccounts/${id}`);
+      alert("Erro ao salvar conta. Verifique sua conexão.");
+    } finally {
+      setIsSavingWhatsapp(false);
+    }
+  };
+
+  const deleteWhatsappAccount = async (id: string) => {
+    if (!user || !effectiveWorkspaceId) return;
+    try {
+      await deleteDoc(doc(db, `users/${effectiveWorkspaceId}/whatsappAccounts`, id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${effectiveWorkspaceId}/whatsappAccounts/${id}`);
+    }
+  };
+
+  const updateClientExtra = async (clientKey: string, updates: { trackingCode?: string; assignedWhatsappId?: string; nome?: string; email?: string; telefone?: string }) => {
+    try {
+      const client = clients.find(c => c.key === clientKey);
+      const currentData = clientExtraData[clientKey] || {};
+      const rawNewData = {
+        clientKey,
+        nome: updates.nome !== undefined ? updates.nome : (currentData.nome || client?.nome || ""),
+        email: updates.email !== undefined ? updates.email : (currentData.email || client?.email || ""),
+        telefone: updates.telefone !== undefined ? updates.telefone : (currentData.telefone || client?.telefone || ""),
+        trackingCode: updates.trackingCode !== undefined ? updates.trackingCode : (currentData.trackingCode || ""),
+        assignedWhatsappId: updates.assignedWhatsappId !== undefined ? updates.assignedWhatsappId : (currentData.assignedWhatsappId || ""),
+        ...currentData,
+        ...updates,
+        updatedAt: new Date().toISOString()
+      };
+
+      // Strip out any undefined or null values to be safe for Firestore
+      const cleanData: Record<string, any> = {};
+      Object.entries(rawNewData).forEach(([key, val]) => {
+        if (val !== undefined && val !== null) {
+          cleanData[key] = val;
+        }
+      });
+
+      // Local update for immediate feedback
+      setClientExtraData(prev => ({
+        ...prev,
+        [clientKey]: cleanData
+      }));
+
+      if (!user) return;
+
+      const docRef = doc(db, `users/${effectiveWorkspaceId}/clientData`, clientKey);
+      await setDoc(docRef, cleanData, { merge: true });
+
+      if (updates.trackingCode) {
+        addInteractionLog(clientKey, 'tracking_code', `Código de rastreio atualizado: ${updates.trackingCode}`);
+      }
+
+      // Sync with Google Sheets if URL is configured (Column K: Ações, Column W: ZAP)
+      if (sheetSyncUrl) {
+        const rowNumber = client?.leads?.[0]?.rowNumber;
+        
+        if (rowNumber) {
+          const currentTag = clientTags[clientKey];
+          const currentTagText = !currentTag ? '' : (
+            currentTag === 'reloginho' || currentTag === 'pendente' ? 'Pendente' :
+            currentTag === 'contato_sucesso' ? 'Contato Bem Sucedido' :
+            currentTag === 'contato_falha' ? 'Contato Mal Sucedido' :
+            currentTag === 'vendido' ? 'Vendido' :
+            currentTag === 'lixo' ? 'Lixo' : ''
+          );
+          const assignedAccName = updates.assignedWhatsappId ? whatsappAccounts.find(a => a.id === updates.assignedWhatsappId)?.name : (updates.assignedWhatsappId === "" ? "" : (whatsappAccounts.find(a => a.id === currentData.assignedWhatsappId)?.name || ""));
+
+          fetch(sheetSyncUrl, {
+            method: 'POST',
+            mode: 'no-cors', // Google Apps Script requires this for cross-origin without complex headers
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              rowNumber,
+              trackingCode: updates.trackingCode !== undefined ? updates.trackingCode : (currentData.trackingCode || ""),
+              assignedWhatsappId: updates.assignedWhatsappId !== undefined ? updates.assignedWhatsappId : (currentData.assignedWhatsappId || ""),
+              assignedWhatsappName: assignedAccName,
+              tag: currentTagText,
+              zap: assignedAccName,
+              nome: updates.nome !== undefined ? updates.nome : (currentData.nome || client?.nome || ""),
+              email: updates.email !== undefined ? updates.email : (currentData.email || client?.email || ""),
+              telefone: updates.telefone !== undefined ? updates.telefone : (currentData.telefone || client?.telefone || "")
+            })
+          }).catch(err => console.error("Sync error:", err));
+        }
+      }
+    } catch (error) {
+      // @ts-ignore
+      handleFirestoreError(error, OperationType.WRITE, `users/${effectiveWorkspaceId}/clientData/${clientKey}`);
+    }
+  };
+
+  const [clientTags, setClientTags] = useState<Record<string, ClientTag | null>>({});
+  const [tagTimestamps, setTagTimestamps] = useState<Record<string, string>>({});
+  const [paymentStatuses, setPaymentStatuses] = useState<Record<string, any>>({});
+  const [potsCounts, setPotsCounts] = useState<Record<string, number>>({});
+  const [interactionLogs, setInteractionLogs] = useState<Record<string, InteractionLog[]>>({});
+
+  // Synchronize manual follow-ups from Firestore or LocalStorage
+  useEffect(() => {
+    if (!authReady) return;
+
+    if (!user || !effectiveWorkspaceId) {
+      const saved = localStorage.getItem('crm_manual_followups');
+      if (saved) {
+        try {
+          const list = JSON.parse(saved);
+          list.sort((a: any, b: any) => a.date.localeCompare(b.date));
+          setManualFollowups(list);
+        } catch (e) {
+          console.error("Erro ao carregar follow-ups manuais locais:", e);
+        }
+      }
+      return;
+    }
+
+    const unsubscribe = onSnapshot(collection(db, `users/${effectiveWorkspaceId}/manualFollowups`), (snapshot) => {
+      const list: any[] = [];
+      snapshot.docs.forEach(doc => {
+        list.push({ id: doc.id, ...doc.data() });
+      });
+      list.sort((a: any, b: any) => a.date.localeCompare(b.date));
+      setManualFollowups(list);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, `users/${effectiveWorkspaceId}/manualFollowups`);
+    });
+
+    return () => unsubscribe();
+  }, [authReady, user, effectiveWorkspaceId]);
+
+  const addManualFollowup = async (client: any, dateStr: string, observacao?: string) => {
+    if (!client) throw new Error("Cliente inválido ou não selecionado.");
+    const clientKey = client.key || '';
+    const extra = clientExtraData[clientKey] || {};
+    const assignedAcc = whatsappAccounts.find(a => a.id === (extra.assignedWhatsappId || client.assignedWhatsappId));
+    const zapName = assignedAcc ? `${assignedAcc.name} (${assignedAcc.phoneNumber})` : 'Não Atribuído';
+    
+    const newFollowup = {
+      clientKey: clientKey,
+      nome: client.nome || 'Sem Nome',
+      telefone: client.telefone || 'Sem Telefone',
+      zap: zapName,
+      date: dateStr,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+      ...(observacao ? { observacao } : {})
+    };
+
+    if (!user || !effectiveWorkspaceId) {
+      const saved = localStorage.getItem('crm_manual_followups');
+      const parsed = saved ? JSON.parse(saved) : [];
+      const updated = [...parsed, { id: Date.now().toString(), ...newFollowup }];
+      updated.sort((a: any, b: any) => a.date.localeCompare(b.date));
+      setManualFollowups(updated);
+      localStorage.setItem('crm_manual_followups', JSON.stringify(updated));
+      return;
+    }
+
+    try {
+      const followupId = doc(collection(db, 'placeholder')).id;
+      const docRef = doc(db, `users/${effectiveWorkspaceId}/manualFollowups`, followupId);
+      await setDoc(docRef, {
+        id: followupId,
+        ...newFollowup
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${effectiveWorkspaceId}/manualFollowups`);
+    }
+  };
+
+  const updateManualFollowup = async (followupId: string, updates: { date?: string; observacao?: string }) => {
+    const patch: any = {};
+    if (updates.date !== undefined) patch.date = updates.date;
+    if (updates.observacao !== undefined) patch.observacao = updates.observacao;
+
+    if (!user || !effectiveWorkspaceId) {
+      const saved = localStorage.getItem('crm_manual_followups');
+      const parsed = saved ? JSON.parse(saved) : [];
+      const updated = parsed.map((f: any) => f.id === followupId ? { ...f, ...patch } : f);
+      updated.sort((a: any, b: any) => a.date.localeCompare(b.date));
+      setManualFollowups(updated);
+      localStorage.setItem('crm_manual_followups', JSON.stringify(updated));
+      return;
+    }
+
+    try {
+      const docRef = doc(db, `users/${effectiveWorkspaceId}/manualFollowups`, followupId);
+      await setDoc(docRef, patch, { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${effectiveWorkspaceId}/manualFollowups/${followupId}`);
+    }
+  };
+
+  const markManualFollowupSent = async (followupId: string, clientKey: string) => {
+    if (!user || !effectiveWorkspaceId) {
+      const saved = localStorage.getItem('crm_manual_followups');
+      const parsed = saved ? JSON.parse(saved) : [];
+      const updated = parsed.map((f: any) => f.id === followupId ? { ...f, status: 'sent' } : f);
+      updated.sort((a: any, b: any) => a.date.localeCompare(b.date));
+      setManualFollowups(updated);
+      localStorage.setItem('crm_manual_followups', JSON.stringify(updated));
+      return;
+    }
+
+    try {
+      const docRef = doc(db, `users/${effectiveWorkspaceId}/manualFollowups`, followupId);
+      await setDoc(docRef, { status: 'sent' }, { merge: true });
+      addInteractionLog(clientKey, 'tag_change', `Follow-up manual marcado como enviado.`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${effectiveWorkspaceId}/manualFollowups/${followupId}`);
+    }
+  };
+
+  const deleteManualFollowup = async (followupId: string) => {
+    if (!user || !effectiveWorkspaceId) {
+      const saved = localStorage.getItem('crm_manual_followups');
+      const parsed = saved ? JSON.parse(saved) : [];
+      const updated = parsed.filter((f: any) => f.id !== followupId);
+      setManualFollowups(updated);
+      localStorage.setItem('crm_manual_followups', JSON.stringify(updated));
+      return;
+    }
+
+    try {
+      await deleteDoc(doc(db, `users/${effectiveWorkspaceId}/manualFollowups`, followupId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${effectiveWorkspaceId}/manualFollowups/${followupId}`);
+    }
+  };
+
+  useEffect(() => {
+    if (!authReady || !effectiveWorkspaceId) return;
+
+    const unsubscribe = onSnapshot(collection(db, `users/${effectiveWorkspaceId}/history`), (snapshot) => {
+      const logsByClient: Record<string, InteractionLog[]> = {};
+      snapshot.docs.forEach(doc => {
+        const data = doc.data() as InteractionLog;
+        if (!logsByClient[data.clientKey]) logsByClient[data.clientKey] = [];
+        logsByClient[data.clientKey].push({ ...data, id: doc.id });
+      });
+      // Sort logs by timestamp desc
+      Object.keys(logsByClient).forEach(key => {
+        logsByClient[key].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      });
+      setInteractionLogs(logsByClient);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, `users/${effectiveWorkspaceId}/history`);
+    });
+
+    return () => unsubscribe();
+  }, [authReady, effectiveWorkspaceId]);
+
+  useEffect(() => {
+    if (!authReady || !effectiveWorkspaceId) return;
+
+    // Retrieve and normalize any locally saved tags first
+    let localTags: Record<string, any> = {};
+    const saved = localStorage.getItem('crm_client_tags');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        Object.entries(parsed).forEach(([key, val]) => {
+          if (val === 'entrar em contato' || val === 'pendente') localTags[key] = 'reloginho';
+          else if (val === 'contato enviado' || val === 'feito') localTags[key] = 'vendido';
+          else localTags[key] = val;
+        });
+        setClientTags(prev => ({ ...localTags, ...prev }));
+      } catch (e) {
+        console.error("Erro ao carregar tags locais:", e);
+      }
+    }
+
+    if (!user) {
+      return;
+    }
+
+    const unsubscribe = onSnapshot(collection(db, `users/${effectiveWorkspaceId}/tags`), (snapshot) => {
+      const dbTags: Record<string, ClientTag | null> = {};
+      const timestamps: Record<string, string> = {};
+      
+      snapshot.docs.forEach(doc => {
+        const data = doc.data();
+        let t = data.tag;
+        if (t === 'feito' || t === 'contato enviado') t = 'vendido';
+        if (t === 'entrar em contato' || t === 'pendente') t = 'reloginho';
+        
+        const key = data.clientKey || doc.id;
+        dbTags[key] = t;
+        if (data.updatedAt) timestamps[key] = data.updatedAt;
+      });
+      
+      setClientTags(prev => {
+        return { ...prev, ...dbTags };
+      });
+      setTagTimestamps(prev => ({ ...prev, ...timestamps }));
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, `users/${effectiveWorkspaceId}/tags`);
+    });
+
+    return () => unsubscribe();
+  }, [authReady, user, effectiveWorkspaceId]);
+
+  const toggleTag = async (clientKey: string, tag: ClientTag) => {
+    if (!effectiveWorkspaceId) return;
+    
+    const client = clients.find(c => c.key === clientKey);
+    const existingTag = client ? getClientTag(client) : clientTags[clientKey];
+    
+    const isRemove = existingTag === tag;
+    const resolvedNewTag: ClientTag | null = isRemove ? null : tag;
+    
+    setClientTags(prev => ({ ...prev, [clientKey]: resolvedNewTag }));
+
+    // Always persist to localStorage as cache/fallback
+    const saved = localStorage.getItem('crm_client_tags');
+    const parsed = saved ? JSON.parse(saved) : {};
+    let updatedTags;
+    if (isRemove) {
+      updatedTags = { ...parsed };
+      delete updatedTags[clientKey];
+    } else {
+      updatedTags = { ...parsed, [clientKey]: resolvedNewTag };
+    }
+    localStorage.setItem('crm_client_tags', JSON.stringify(updatedTags));
+
+    const now = new Date().toISOString();
+
+    if (user) {
+      try {
+        const cleanClientKey = clientKey.replace(/\//g, '-');
+        const tagRef = doc(db, `users/${effectiveWorkspaceId}/tags`, cleanClientKey);
+        if (isRemove) {
+          await deleteDoc(tagRef);
+          setTagTimestamps(prev => {
+            const next = { ...prev };
+            delete next[clientKey];
+            return next;
+          });
+          addInteractionLog(clientKey, 'tag_change', `Tag removida.`);
+        } else {
+          await setDoc(tagRef, {
+            clientKey,
+            tag: resolvedNewTag,
+            updatedAt: now
+          }, { merge: true });
+          setTagTimestamps(prev => ({ ...prev, [clientKey]: now }));
+          addInteractionLog(clientKey, 'tag_change', `Tag alterada para: ${resolvedNewTag}`);
+        }
+      } catch (error) {
+        console.error("Firestore tag write failed (using offline fallback):", error);
+        // Do NOT revert! Let the tag stay in local state and localStorage cache.
+      }
+    }
+
+    // Sync to Google Sheets if sheetSyncUrl is configured (Column K: Ações, Column W: ZAP)
+    if (sheetSyncUrl) {
+      try {
+        const client = clients.find(c => c.key === clientKey);
+        const rowNumber = client?.leads?.[0]?.rowNumber;
+        
+        if (rowNumber) {
+          const currentData = clientExtraData[clientKey] || {};
+          const assignedWhatsappId = currentData.assignedWhatsappId || client?.assignedWhatsappId;
+          const assignedAcc = whatsappAccounts.find(a => a.id === assignedWhatsappId);
+          const assignedAccName = assignedAcc ? assignedAcc.name : '';
+          
+          const currentTagText = !resolvedNewTag ? '' : (
+            resolvedNewTag === 'reloginho' || resolvedNewTag === 'pendente' ? 'Pendente' :
+            resolvedNewTag === 'contato_sucesso' ? 'Contato Bem Sucedido' :
+            resolvedNewTag === 'contato_falha' ? 'Contato Mal Sucedido' :
+            resolvedNewTag === 'vendido' ? 'Vendido' :
+            resolvedNewTag === 'lixo' ? 'Lixo' : ''
+          );
+
+          await fetch(sheetSyncUrl, {
+            method: 'POST',
+            mode: 'no-cors',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              rowNumber,
+              trackingCode: currentData.trackingCode || '',
+              assignedWhatsappId: assignedWhatsappId || '',
+              assignedWhatsappName: assignedAccName,
+              tag: currentTagText,
+              zap: assignedAccName
+            })
+          }).catch(err => console.error("Sheet sync error for tag:", err));
+        }
+      } catch (err) {
+        console.error("Error syncing tag to spreadsheet:", err);
+      }
+    }
+
+    // Sync to Google Sheets webhooks if configured
+    if (webhookUrl) {
+      try {
+        const client = clients.find(c => c.key === clientKey);
+        await fetch(webhookUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'tag_update',
+            clientKey,
+            tag: resolvedNewTag || 'limpar',
+            label: resolvedNewTag === 'vendido' ? 'Vendido' : resolvedNewTag === 'reloginho' || resolvedNewTag === 'pendente' ? 'Pendente' : 'Lixo',
+            nome: client?.nome || '',
+            telefone: client?.telefone || '',
+            email: client?.email || '',
+            timestamp: new Date().toISOString()
+          })
+        });
+      } catch (error) {
+        console.error("Erro ao sincronizar com a planilha:", error);
+      }
+    }
+  };
+
+  const handleGenerateMessage = async (lead: Lead) => {
+    setSelectedLead(lead);
+    setGenerating(true);
+    setGeneratedMessage(null);
+    const msg = await generatePersonalizedMessage(lead);
+    setGeneratedMessage(msg);
+    setGenerating(false);
+  };
+
+  useEffect(() => {
+    setVisibleCount(50);
+  }, [deferredSearchTerm, statusFilter, tagFilter, filterType]);
+
+  const handleAddSale = async () => {
+    if (!selectedClient || !saleForm.value) return;
+
+    const value = parseFloat(saleForm.value.replace(',', '.'));
+    const commission = getManualSaleCommission(saleForm.productName, value, saleForm.saleType || 'pix');
+    
+    const saleId = editingSaleId || Math.random().toString(36).substr(2, 9);
+    
+    // Create timestamp combining date and time
+    const dateTimeStr = `${saleForm.date}T${saleForm.time}:00`;
+    const timestamp = new Date(dateTimeStr).getTime();
+
+    const newSale: ManualSale = {
+      id: saleId,
+      clientKey: selectedClient.key,
+      productName: saleForm.productName,
+      value,
+      commission,
+      date: saleForm.date, // keeping for backward compatibility
+      timestamp: isNaN(timestamp) ? Date.now() : timestamp,
+      saleType: saleForm.saleType || 'pix'
+    };
+
+    if (!user) {
+      const updatedSales = editingSaleId 
+        ? manualSales.map(s => s.id === editingSaleId ? newSale : s)
+        : [newSale, ...manualSales];
+      setManualSales(updatedSales);
+      localStorage.setItem('crm_manual_sales', JSON.stringify(updatedSales));
+      setShowAddSaleModal(false);
+      setEditingSaleId(null);
+      setSaleForm({
+        category: 'info' as 'info' | 'nutra',
+        productName: "Protocolo Força Natural",
+        value: "",
+        date: format(new Date(), 'yyyy-MM-dd'),
+        time: format(new Date(), 'HH:mm'),
+        saleType: 'pix' as 'pix' | 'payt'
+      });
+      toggleTag(newSale.clientKey, 'vendido');
+      return;
+    }
+
+    try {
+      await setDoc(doc(db, `users/${effectiveWorkspaceId}/sales`, saleId), newSale);
+      addInteractionLog(newSale.clientKey, 'manual_sale', `Venda manual registrada: ${newSale.productName} (R$ ${newSale.value})`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${effectiveWorkspaceId}/sales/${saleId}`);
+    }
+
+    setShowAddSaleModal(false);
+    setEditingSaleId(null);
+    setSaleForm({
+      category: 'info' as 'info' | 'nutra',
+      productName: "Protocolo Força Natural",
+      value: "",
+      date: format(new Date(), 'yyyy-MM-dd'),
+      time: format(new Date(), 'HH:mm'),
+      saleType: 'pix' as 'pix' | 'payt'
+    });
+    
+    // Sync sale to Google Sheets if webhook is configured
+    if (webhookUrl) {
+      try {
+        const client = clients.find(c => c.key === newSale.clientKey);
+        fetch(webhookUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: editingSaleId ? 'sale_updated' : 'sale_added',
+            sale: newSale,
+            clientKey: newSale.clientKey,
+            nome: client?.nome || '',
+            telefone: client?.telefone || '',
+            email: client?.email || '',
+            timestamp: new Date().toISOString()
+          })
+        });
+      } catch (error) {
+        console.error("Erro ao sincronizar venda com a planilha:", error);
+      }
+    }
+
+    // Also update the tag to 'vendido'
+    toggleTag(newSale.clientKey, 'vendido');
+  };
+
+  const handleMarkLeadAsSold = async (clientKey: string, lead: any) => {
+    // Parse numeric value from lead.valor
+    let valNum = lead.numericValue || 0;
+    if (!valNum && lead.valor) {
+      if (typeof lead.valor === 'number') {
+        valNum = lead.valor;
+      } else {
+        const cleaned = lead.valor.replace(/[^\d,.]/g, '').replace(',', '.');
+        valNum = parseFloat(cleaned) || 0;
+      }
+    }
+
+    const commission = getManualSaleCommission(lead.produto, valNum, 'payt');
+
+    // Date/time parsing from strings like "dd/MM/yyyy"
+    let dateStr = format(new Date(), 'yyyy-MM-dd');
+    let timeStr = format(new Date(), 'HH:mm');
+    let timestamp = Date.now();
+
+    try {
+      if (lead.data) {
+        const parts = lead.data.split('/');
+        if (parts.length === 3) {
+          dateStr = `${parts[2]}-${parts[1]}-${parts[0]}`;
+        }
+      }
+      if (lead.hora) {
+        timeStr = lead.hora.substring(0, 5); // "HH:mm"
+      }
+      const combinedStr = `${dateStr}T${timeStr}:00`;
+      const checkTs = new Date(combinedStr).getTime();
+      if (!isNaN(checkTs)) {
+        timestamp = checkTs;
+      }
+    } catch (err) {
+      console.error("Error parsing date/time from lead:", err);
+    }
+
+    // Generate safe clean ID conform to isValidId: ^[a-zA-Z0-9_\-]+$
+    const rawId = lead.id || lead.codPay || `payt_${Math.random().toString(36).substr(2, 9)}`;
+    const saleId = `payt_${rawId}`.replace(/[^a-zA-Z0-9_\-]/g, '_');
+
+    // Create the Payt sale object
+    const newSale: ManualSale = {
+      id: saleId,
+      clientKey,
+      productName: lead.produto,
+      value: valNum,
+      commission,
+      date: dateStr,
+      timestamp,
+      saleType: 'payt'
+    };
+
+    if (!user) {
+      if (manualSales.some(s => s.id === saleId)) {
+        alert("Esta venda já foi registrada.");
+        return;
+      }
+      const updatedSales = [newSale, ...manualSales];
+      setManualSales(updatedSales);
+      localStorage.setItem('crm_manual_sales', JSON.stringify(updatedSales));
+      toggleTag(clientKey, 'vendido');
+      addInteractionLog(clientKey, 'manual_sale', `Venda Payt registrada como Vendido: ${newSale.productName} (R$ ${newSale.value})`);
+      return;
+    }
+
+    try {
+      await setDoc(doc(db, `users/${effectiveWorkspaceId}/sales`, saleId), newSale);
+      addInteractionLog(clientKey, 'manual_sale', `Venda Payt registrada como Vendido: ${newSale.productName} (R$ ${newSale.value})`);
+      toggleTag(clientKey, 'vendido');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${effectiveWorkspaceId}/sales/${saleId}`);
+    }
+  };
+
+  const handleEditSale = (sale: ManualSale) => {
+    const client = enrichedClients.find(c => c.key === sale.clientKey);
+    if (!client) return;
+    
+    setSelectedClient(client);
+    setEditingSaleId(sale.id);
+    
+    const isNutra = sale.productName.toLowerCase().includes("vpower") || sale.productName.toLowerCase().includes("pote");
+    
+    // Attempt to extract time from timestamp if it's reasonably new
+    const dateObj = new Date(sale.timestamp);
+    const timeStr = format(dateObj, 'HH:mm');
+    const dateStr = format(dateObj, 'yyyy-MM-dd');
+
+    setSaleForm({
+      category: isNutra ? 'nutra' : 'info',
+      productName: sale.productName,
+      value: sale.value.toString().replace('.', ','),
+      date: dateStr,
+      time: timeStr,
+      saleType: sale.saleType || 'pix'
+    });
+    setShowAddSaleModal(true);
+  };
+
+  const handleDeleteSale = async (saleId: string) => {
+    const saleToDelete = manualSales.find(s => s.id === saleId);
+
+    if (!user) {
+      const updatedSales = manualSales.filter(s => s.id !== saleId);
+      setManualSales(updatedSales);
+      localStorage.setItem('crm_manual_sales', JSON.stringify(updatedSales));
+    } else {
+      try {
+        await deleteDoc(doc(db, `users/${effectiveWorkspaceId}/sales`, saleId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `users/${effectiveWorkspaceId}/sales/${saleId}`);
+      }
+    }
+
+    // Sync deletion to Google Sheets if webhook is configured
+    if (webhookUrl && saleToDelete) {
+      try {
+        const client = clients.find(c => c.key === saleToDelete.clientKey);
+        fetch(webhookUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'sale_deleted',
+            saleId: saleId,
+            clientKey: saleToDelete.clientKey,
+            nome: client?.nome || '',
+            telefone: client?.telefone || '',
+            email: client?.email || '',
+            timestamp: new Date().toISOString()
+          })
+        });
+      } catch (error) {
+        console.error("Erro ao sincronizar exclusão de venda:", error);
+      }
+    }
+  };
+
+  const fetchData = async () => {
+    setRefreshing(true);
+    setFetchError(null);
+    try {
+      const response = await fetch(sheetCsvUrl || SHEET_CSV_URL);
+      const csvText = await response.text();
+      
+      Papa.parse(csvText, {
+        header: true,
+        skipEmptyLines: true,
+        transformHeader: (header) => header.trim().toLowerCase(),
+        complete: (results) => {
+          // If PapaParse header: true is used, we can still get the record as an array-like if we need indices
+          // However, results.data is already mapped. Let's get the headers in order.
+          const headers = results.meta.fields || [];
+          const eHeader = headers[4];  // Column E
+          const vHeader = headers[21]; // Column V
+
+          const rawLeads: Lead[] = results.data.map((row: any, index: number) => {
+            const dateStr = row['data'] || '';
+            const timeStr = row['hora'] || '';
+            let timestamp = 0;
+            try {
+              if (dateStr && timeStr) {
+                // Formatting date and time
+                let parsedDate = parse(`${dateStr} ${timeStr}`, 'dd/MM/yyyy HH:mm:ss', new Date());
+                if (isNaN(getTime(parsedDate))) {
+                  parsedDate = parse(`${dateStr} ${timeStr}`, 'dd/MM/yyyy HH:mm', new Date());
+                }
+                timestamp = isNaN(getTime(parsedDate)) ? 0 : getTime(parsedDate);
+              }
+            } catch (e) {
+              timestamp = 0;
+            }
+
+            const rawValor = row['valor'] || row['vlr'] || '0';
+            let cleanValor = rawValor.toString().replace(/[R$\s]/g, '');
+            
+            if (cleanValor.includes(',') && cleanValor.includes('.')) {
+              if (cleanValor.indexOf('.') < cleanValor.indexOf(',')) {
+                cleanValor = cleanValor.replace(/\./g, '').replace(',', '.');
+              } else {
+                cleanValor = cleanValor.replace(/,/g, '');
+              }
+            } else if (cleanValor.includes(',')) {
+              cleanValor = cleanValor.replace(',', '.');
+            }
+            
+            const leadValue = parseFloat(cleanValor);
+            const rawStatus = (row['status'] || 'Pendente').trim().toLowerCase();
+            let normalizedStatus = 'Pendente';
+            
+            let telefoneRaw = (row['telefone'] || row['whatsapp'] || row['celular'] || row['phone'] || '').toString().trim();
+            let emailRaw = (row['email'] || row['e-mail'] || row['mail'] || '').toString().trim();
+
+            const cleanedTelefone = cleanPhone(telefoneRaw);
+            const productFromE = eHeader ? (row[eHeader] || '').toString().trim() : '';
+
+            if (rawStatus.startsWith('approved') || rawStatus === 'aprovado' || rawStatus === 'paid' || rawStatus === 'pago' || rawStatus === 'succeeded' || rawStatus === 'success' || rawStatus === 'concluido' || rawStatus === 'completo') {
+              normalizedStatus = 'Aprovado';
+            } else if (rawStatus.startsWith('pending') || rawStatus === 'pendente' || rawStatus === 'aguardando' || rawStatus === 'aguardando pagamento' || rawStatus === 'waiting_payment') {
+              normalizedStatus = 'Pendente';
+            } else if (rawStatus === 'refused' || rawStatus === 'cartao recusado' || rawStatus === 'cartão recusado' || rawStatus === 'rejected' || rawStatus === 'cancelado' || rawStatus === 'recusado') {
+              normalizedStatus = 'Recusado';
+            } else if (rawStatus === 'reembolsado' || rawStatus === 'devolvido') {
+              normalizedStatus = 'Reembolsado';
+            } else if (rawStatus === 'abandonado' || rawStatus === 'carrinho abandonado' || rawStatus === 'lost_cart') {
+              normalizedStatus = 'Carrinho Abandonado';
+            } else if (rawStatus.startsWith('expired') || rawStatus === 'expirado') {
+              normalizedStatus = 'Expirado';
+            } else if (rawStatus === 'lixo') {
+              normalizedStatus = 'Lixo';
+            }
+
+            const paymentMethodStr = row['tipo de pagamento'] || '';
+            const checkoutUrlFromV = vHeader ? (row[vHeader] || '').toString().trim() : '';
+
+            const rowEmail = emailRaw.toLowerCase().trim();
+            const rowPhone = cleanedTelefone;
+            const rowCodPay = (row['cod pay'] || '').toString().trim();
+            const rowProd = productFromE || (row['produto'] || '').trim();
+            const rowVal = isNaN(leadValue) ? '0' : leadValue.toString();
+            const fallbackId = `row_${index + 2}_${dateStr}_${timeStr}_${rowPhone}_${rowEmail}_${rowCodPay}_${rowVal}_${rowProd}`;
+            const finalId = row['id'] ? row['id'].toString().trim() : fallbackId;
+
+            return {
+              id: finalId,
+              nome: (row['nome'] || 'Sem Nome').trim(),
+              telefone: cleanedTelefone,
+              email: emailRaw,
+              produto: productFromE || (row['produto'] || '').trim(),
+              valor: isNaN(leadValue) ? 'R$ 0,00' : `R$ ${leadValue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+              status: normalizedStatus,
+              codPay: (row['cod pay'] || '').trim(),
+              checkoutUrl: checkoutUrlFromV || (row['checkout_link'] || row['checkout'] || '').trim(),
+              data: dateStr,
+              hora: timeStr,
+              timestamp,
+              numericValue: isNaN(leadValue) ? 0 : leadValue,
+              paymentMethod: paymentMethodStr || undefined,
+              rowNumber: index + 2,
+              // UTM Mapping
+              src: (row['src'] || '').trim(),
+              sck: (row['sck'] || '').trim(),
+              utm_source: (row['utm_source'] || '').trim(),
+              utm_medium: (row['utm_medium'] || '').trim(),
+              utm_campaign: (row['utm_campaign'] || '').trim(),
+              utm_content: (row['utm_content'] || '').trim(),
+              utm_term: (row['utm_term'] || '').trim(),
+              ttcid: (row['ttcid'] || '').trim(),
+              adId: (row['ad id'] || '').trim(),
+              tags: (row['tags'] || '').trim()
+            };
+          });
+
+          // Detect new leads and play notification sounds
+          const isInitialLoad = seenLeadIdsRef.current.size === 0;
+          const newLeads: Lead[] = [];
+          
+          rawLeads.forEach(lead => {
+            if (!seenLeadIdsRef.current.has(lead.id)) {
+              if (!isInitialLoad) {
+                newLeads.push(lead);
+              }
+              seenLeadIdsRef.current.add(lead.id);
+            }
+          });
+
+          if (newLeads.length > 0) {
+            const hasApproved = newLeads.some(l => l.status === 'Aprovado');
+            if (hasApproved) {
+              playNotificationSound('approved');
+            } else {
+              playNotificationSound('other');
+            }
+          }
+
+          const clientsList: Client[] = [];
+          const emailMap = new Map<string, Client>();
+          const phoneMap = new Map<string, Client>();
+          
+          rawLeads.forEach(lead => {
+            const emailKey = lead.email?.toLowerCase().trim();
+            const phoneKey = lead.telefone?.trim();
+            
+            let existing: Client | undefined;
+            if (emailKey && emailMap.has(emailKey)) {
+              existing = emailMap.get(emailKey);
+            } else if (phoneKey && phoneMap.has(phoneKey)) {
+              const possibleExisting = phoneMap.get(phoneKey)!;
+              const existingEmail = possibleExisting.email?.toLowerCase().trim();
+              // Agrupa pelo telefone se:
+              // 1. O lead atual não tiver e-mail
+              // 2. O cliente já existente não tiver e-mail
+              // 3. Ou se ambos tiverem o mesmo e-mail
+              if (!emailKey || !existingEmail || emailKey === existingEmail) {
+                existing = possibleExisting;
+              }
+            }
+
+            if (existing) {
+              existing.leads.push(lead);
+              
+              // Update with better data if available
+              // Prioritize valid phones over invalid/empty ones
+              const currentPhoneValid = isValidPhone(existing.telefone);
+              const newPhoneValid = isValidPhone(lead.telefone);
+
+              if (!currentPhoneValid && newPhoneValid) {
+                existing.telefone = lead.telefone;
+                if (lead.telefone) phoneMap.set(lead.telefone, existing);
+              } else if (!existing.telefone && lead.telefone) {
+                existing.telefone = lead.telefone;
+                if (lead.telefone) phoneMap.set(lead.telefone, existing);
+              }
+
+              if (!existing.email && lead.email) {
+                existing.email = lead.email;
+                emailMap.set(lead.email.toLowerCase().trim(), existing);
+              }
+
+              if (isNameless(existing.nome) && !isNameless(lead.nome)) {
+                existing.nome = lead.nome;
+              }
+              
+              const leadValue = lead.numericValue;
+              const isAprovado = lead.status === 'Aprovado';
+              if (isAprovado) {
+                existing.totalSpent += leadValue;
+              }
+              
+              if (lead.timestamp > existing.lastPurchaseTimestamp) {
+                existing.lastPurchaseDate = lead.data;
+                existing.lastPurchaseTimestamp = lead.timestamp;
+                existing.status = lead.status;
+              }
+            } else {
+              // Deterministic key: phone OR email OR name
+              // BUT we prefix it to avoid collisions between different types
+              const clientKey = lead.telefone ? `tel_${lead.telefone}` : (lead.email ? `email_${lead.email.toLowerCase()}` : `name_${lead.nome.toLowerCase()}`);
+              
+              const newClient: Client = {
+                email: lead.email,
+                nome: lead.nome,
+                telefone: lead.telefone,
+                key: clientKey,
+                leads: [lead],
+                totalSpent: lead.status === 'Aprovado' ? lead.numericValue : 0,
+                lastPurchaseDate: lead.data,
+                lastPurchaseTimestamp: lead.timestamp,
+                status: lead.status
+              };
+              clientsList.push(newClient);
+              if (emailKey) emailMap.set(emailKey, newClient);
+              if (phoneKey) phoneMap.set(phoneKey, newClient);
+            }
+          });
+ 
+          // Pass 2: Merge any clients that share the same non-empty phone or same non-empty email
+          const mergedClientsList: Client[] = [];
+          
+          clientsList.forEach(client => {
+            let existing: Client | undefined;
+            const emailKey = client.email?.toLowerCase().trim();
+            const phoneKey = client.telefone?.trim();
+            const isValPhone = phoneKey && isValidPhone(phoneKey);
+            
+            for (const other of mergedClientsList) {
+              const otherEmail = other.email?.toLowerCase().trim();
+              const otherPhone = other.telefone?.trim();
+              const isOtherValPhone = otherPhone && isValidPhone(otherPhone);
+              
+              if (emailKey && otherEmail && emailKey === otherEmail) {
+                existing = other;
+                break;
+              }
+              if (isValPhone && isOtherValPhone && phoneKey === otherPhone) {
+                if (!emailKey || !otherEmail || emailKey === otherEmail) {
+                  existing = other;
+                  break;
+                }
+              }
+            }
+            
+            if (existing) {
+              existing.leads = [...existing.leads, ...client.leads];
+              if (!existing.email && client.email) {
+                existing.email = client.email;
+              }
+              if ((!existing.telefone || !isValidPhone(existing.telefone)) && client.telefone) {
+                existing.telefone = client.telefone;
+              }
+              if (isNameless(existing.nome) && !isNameless(client.nome)) {
+                existing.nome = client.nome;
+              }
+              existing.totalSpent += client.totalSpent;
+              if (client.lastPurchaseTimestamp > existing.lastPurchaseTimestamp) {
+                existing.lastPurchaseDate = client.lastPurchaseDate;
+                existing.lastPurchaseTimestamp = client.lastPurchaseTimestamp;
+                existing.status = client.status;
+              }
+            } else {
+              mergedClientsList.push(client);
+            }
+          });
+
+          const seenKeys = new Set<string>();
+          const sortedClients = mergedClientsList.map(client => {
+            const phone = client.leads.find(l => l.telefone)?.telefone || client.telefone;
+            const email = client.leads.find(l => l.email)?.email || client.email;
+            let name = client.leads.find(l => l.nome && !isNameless(l.nome))?.nome || client.nome;
+            
+            if (isNameless(name) && email) {
+              const derivedName = getNameFromEmail(email);
+              if (derivedName) {
+                name = derivedName;
+              }
+            }
+            
+            name = cleanCustomerName(name, email);
+            
+            let stableKey = phone ? `tel_${phone}` : (email ? `email_${email.toLowerCase()}` : `name_${name.toLowerCase()}`);
+            
+            if (seenKeys.has(stableKey)) {
+              let suffix = 1;
+              while (seenKeys.has(`${stableKey}_${suffix}`)) {
+                suffix++;
+              }
+              stableKey = `${stableKey}_${suffix}`;
+            }
+            seenKeys.add(stableKey);
+ 
+            const sortedLeads = client.leads.sort((a, b) => {
+              return b.timestamp - a.timestamp;
+            });
+            const computedStatus = determineActiveStatus(sortedLeads);
+ 
+            return {
+              ...client,
+              nome: name,
+              key: stableKey,
+              status: computedStatus,
+              leads: sortedLeads
+            };
+          }).sort((a, b) => b.lastPurchaseTimestamp - a.lastPurchaseTimestamp);
+
+          setClients(sortedClients);
+          setLoading(false);
+          setRefreshing(false);
+        },
+        error: (error: any) => {
+          console.error("Erro ao processar CSV:", error);
+          setFetchError("Erro ao processar o formato do CSV. Verifique a estrutura da planilha.");
+          setLoading(false);
+          setRefreshing(false);
+        }
+      });
+    } catch (error: any) {
+      console.error("Erro ao buscar dados:", error);
+      setFetchError(error instanceof Error ? error.message : "Falha na conexão de rede com o Google Sheets.");
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchData();
+    // Background auto-refresh interval: fetch silently every 60 seconds to avoid Google Sheets API rate-limiting
+    const intervalId = setInterval(() => {
+      fetchData();
+    }, 60000);
+    return () => clearInterval(intervalId);
+  }, [sheetCsvUrl]);
+
+  const enrichedClients = useMemo(() => {
+    // Map manual sales to client keys for faster lookup
+    const salesByClient = new Map<string, ManualSale[]>();
+    manualSales.forEach(sale => {
+      const list = salesByClient.get(sale.clientKey) || [];
+      list.push(sale);
+      salesByClient.set(sale.clientKey, list);
+    });
+
+    return clients.map(client => {
+      const clientManualSales = salesByClient.get(client.key) || [];
+      const manualSpent = clientManualSales.reduce((sum, s) => sum + s.value, 0);
+      const totalSpent = client.totalSpent + manualSpent;
+      
+      let status = client.status;
+      const extra = clientExtraData[client.key] || {};
+      const nome = extra.nome || client.nome;
+      const email = extra.email || client.email;
+      const telefone = extra.telefone || client.telefone;
+
+      return {
+        ...client,
+        nome,
+        email,
+        telefone,
+        totalSpent,
+        status,
+        manualSales: clientManualSales,
+        trackingCode: extra.trackingCode,
+        assignedWhatsappId: extra.assignedWhatsappId
+      };
+    });
+  }, [clients, manualSales, clientExtraData]);
+
+  const filteredClients = useMemo(() => {
+    const now = new Date();
+    let start: Date | null = null;
+    let end: Date | null = now;
+
+    if (filterType === 'today') {
+      start = startOfDay(now);
+      end = endOfDay(now);
+    } else if (filterType === 'week') {
+      start = startOfWeek(now, { weekStartsOn: 0 }); // Sunday
+    } else if (filterType === 'month') {
+      start = startOfMonth(now);
+    } else if (filterType === 'custom' && customStartDate && customEndDate) {
+      start = startOfDay(parse(customStartDate, 'yyyy-MM-dd', new Date()));
+      end = endOfDay(parse(customEndDate, 'yyyy-MM-dd', new Date()));
+    }
+
+    const manualSalesKeys = new Set(manualSales.map(s => s.clientKey));
+
+    return enrichedClients.filter(client => {
+      const clientKey = client.key;
+      const tag = getClientTag(client);
+
+      if (showOnlyManualSales && !manualSalesKeys.has(clientKey)) return false;
+
+      const matchesSearch = 
+        client.nome.toLowerCase().includes(deferredSearchTerm.toLowerCase()) ||
+        client.email.toLowerCase().includes(deferredSearchTerm.toLowerCase()) ||
+        client.telefone.includes(deferredSearchTerm);
+      
+      const matchesStatus = statusFilter.length === 0 || statusFilter.includes('all') || statusFilter.includes(client.status);
+      const matchesTag = tagFilter.length === 0 || tagFilter.includes('all') || tagFilter.some(tf => {
+        if (tf === 'enviar_msg' || tf === 'enviar msg') {
+          return tag === null;
+        }
+        return tag === tf;
+      });
+
+      let matchesDate = true;
+      if (filterType !== 'all') {
+        if (filterType === 'custom' && (!customStartDate || !customEndDate)) {
+          matchesDate = true;
+        } else {
+          matchesDate = client.leads.some(l => {
+            const leadDate = new Date(l.timestamp);
+            return isWithinInterval(leadDate, { start: start!, end: end! });
+          });
+        }
+      }
+      
+      return matchesSearch && matchesStatus && matchesTag && matchesDate;
+    });
+  }, [enrichedClients, deferredSearchTerm, filterType, customStartDate, customEndDate, statusFilter, tagFilter, clientTags, showOnlyManualSales, manualSales]);
+
+  const currentSelectedClient = useMemo(() => {
+    if (!selectedClient) return null;
+    return enrichedClients.find(c => c.key === selectedClient.key) || selectedClient;
+  }, [selectedClient, enrichedClients]);
+
+  const pagedClients = useMemo(() => {
+    return filteredClients.slice(0, visibleCount);
+  }, [filteredClients, visibleCount]);
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+    if (scrollHeight - scrollTop <= clientHeight + 100) {
+      if (visibleCount < filteredClients.length) {
+        setVisibleCount(prev => prev + 50);
+      }
+    }
+  };
+
+  const stats = useMemo(() => {
+    const totalClients = enrichedClients.length;
+    const activeClients = enrichedClients.filter(c => c.totalSpent > 0).length;
+    const totalRevenue = enrichedClients.reduce((acc, curr) => acc + curr.totalSpent, 0);
+    
+    const manualRevenue = manualSales.reduce((acc, curr) => acc + curr.value, 0);
+    const totalCommission = manualSales.reduce((acc, curr) => acc + curr.commission, 0);
+
+    const currentMonthKey = format(new Date(), 'yyyy-MM');
+    const currentMonthCommission = manualSales
+      .filter(s => {
+        const [year, month] = s.date.split('-');
+        return `${year}-${month}` === currentMonthKey;
+      })
+      .reduce((acc, curr) => acc + curr.commission, 0);
+
+    return { totalClients, activeClients, totalRevenue, manualRevenue, totalCommission, currentMonthCommission };
+  }, [enrichedClients, manualSales]);
+
+  const dashboardData = useMemo(() => {
+    const dailyMap = new Map<string, { date: string; value: number; commission: number; count: number }>();
+    
+    manualSales.forEach(sale => {
+      const date = sale.date;
+      const existing = dailyMap.get(date) || { date, value: 0, commission: 0, count: 0 };
+      existing.value += sale.value;
+      existing.commission += sale.commission;
+      existing.count += 1;
+      dailyMap.set(date, existing);
+    });
+
+    return Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+  }, [manualSales]);
+
+  const monthlyData = useMemo(() => {
+    const monthlyMap = new Map<string, { month: string; monthName: string; value: number; commission: number; count: number }>();
+    
+    manualSales.forEach(sale => {
+      const [year, month, day] = sale.date.split('-').map(Number);
+      const date = new Date(year, month - 1, day);
+      const monthKey = format(date, 'yyyy-MM');
+      const monthName = format(date, 'MMMM yyyy', { locale: ptBR });
+      
+      const existing = monthlyMap.get(monthKey) || { month: monthKey, monthName, value: 0, commission: 0, count: 0 };
+      existing.value += sale.value;
+      existing.commission += sale.commission;
+      existing.count += 1;
+      monthlyMap.set(monthKey, existing);
+    });
+
+    return Array.from(monthlyMap.values()).sort((a, b) => b.month.localeCompare(a.month));
+  }, [manualSales]);
+
+  const uniqueStatuses = useMemo(() => {
+    const statuses = new Set(enrichedClients.map(c => c.status));
+    return Array.from(statuses).sort();
+  }, [enrichedClients]);
+
+  const followupClients = useMemo(() => {
+    return enrichedClients.filter(client => {
+      const clientKey = client.key;
+      const tag = clientTags[clientKey];
+      const tagDateStr = tagTimestamps[clientKey];
+      const pStatus = paymentStatuses[clientKey];
+      const potCount = potsCounts[clientKey];
+      const lastPurchase = client.lastPurchaseDate ? new Date(client.lastPurchaseDate) : null;
+      const now = new Date();
+
+      // Rule 1: Reloginho (1 day)
+      if (tag === 'reloginho' && tagDateStr) {
+        if (differenceInDays(now, new Date(tagDateStr)) >= 1) return true;
+      }
+
+      // Rule 2: Pix (1 hour)
+      if (pStatus?.status === 'pix_enviado' && pStatus?.updatedAt) {
+        if (differenceInHours(now, new Date(pStatus.updatedAt)) >= 1) return true;
+      }
+
+      // Rule 3: Link (1 hour)
+      if (pStatus?.status === 'link_enviado' && pStatus?.updatedAt) {
+        if (differenceInHours(now, new Date(pStatus.updatedAt)) >= 1) return true;
+      }
+
+      // Rule 4: Boleto (2 days)
+      if (pStatus?.status === 'boleto_enviado' && pStatus?.updatedAt) {
+        if (differenceInDays(now, new Date(pStatus.updatedAt)) >= 2) return true;
+      }
+
+      // Rule 5: Pots (Infer from product if not manually set)
+      let effectivePotCount = potCount || 0;
+      if (effectivePotCount === 0 && client.leads?.[0]?.produto) {
+        const prodName = client.leads[0].produto.toLowerCase();
+        if (prodName.includes('6 pote')) effectivePotCount = 6;
+        else if (prodName.includes('3 pote')) effectivePotCount = 3;
+        else if (prodName.includes('1 pote')) effectivePotCount = 1;
+      }
+
+      if (effectivePotCount > 0 && lastPurchase) {
+        const daysSince = differenceInDays(now, lastPurchase);
+        if (effectivePotCount === 1 && daysSince >= 45) return true;
+        if (effectivePotCount === 3 && daysSince >= 105) return true;
+        if (effectivePotCount === 6 && daysSince >= 195) return true;
+      }
+
+      return false;
+    });
+  }, [enrichedClients, clientTags, tagTimestamps, paymentStatuses, potsCounts]);
+
+  const activeAlarmFollowups = useMemo(() => {
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    return manualFollowups.filter((f: any) => f.status === 'pending' && f.date <= todayStr);
+  }, [manualFollowups]);
+
+  const manualFilteredClients = useMemo(() => {
+    if (!manualSearchQuery.trim()) return [];
+    const q = manualSearchQuery.toLowerCase().trim();
+    return enrichedClients.filter(c => 
+      c.nome.toLowerCase().includes(q) || 
+      c.telefone.includes(q)
+    ).slice(0, 5);
+  }, [enrichedClients, manualSearchQuery]);
+
+  const alarmIntervalRef = useRef<any>(null);
+
+  const playAlarmSound = () => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      
+      const osc1 = ctx.createOscillator();
+      const gain1 = ctx.createGain();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(880, now);
+      osc1.frequency.linearRampToValueAtTime(1200, now + 0.15);
+      osc1.frequency.linearRampToValueAtTime(880, now + 0.3);
+      
+      gain1.gain.setValueAtTime(0.12, now);
+      gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+      
+      osc1.connect(gain1);
+      gain1.connect(ctx.destination);
+      osc1.start(now);
+      osc1.stop(now + 0.35);
+    } catch (e) {
+      console.error("Erro ao tocar som de alarme:", e);
+    }
+  };
+
+  useEffect(() => {
+    if (activeAlarmFollowups.length > 0) {
+      if (!alarmIntervalRef.current) {
+        playAlarmSound();
+        alarmIntervalRef.current = setInterval(() => {
+          playAlarmSound();
+        }, 1500);
+      }
+    } else {
+      if (alarmIntervalRef.current) {
+        clearInterval(alarmIntervalRef.current);
+        alarmIntervalRef.current = null;
+      }
+    }
+    return () => {
+      if (alarmIntervalRef.current) {
+        clearInterval(alarmIntervalRef.current);
+        alarmIntervalRef.current = null;
+      }
+    };
+  }, [activeAlarmFollowups]);
+
+  const whatsappStats = useMemo(() => {
+    const distributionMap = new Map<string, number>();
+    const salesValueMap = new Map<string, number>();
+    const salesCountMap = new Map<string, number>();
+
+    enrichedClients.forEach(client => {
+      // Exclude "lixo"
+      const tag = getClientTag(client);
+      if (tag === 'lixo') return;
+
+      const whatsappId = client.assignedWhatsappId;
+      const account = whatsappAccounts.find(a => a.id === whatsappId);
+      const name = account ? account.name : 'Não Atribuído';
+
+      // Distribution count
+      distributionMap.set(name, (distributionMap.get(name) || 0) + 1);
+
+      // Manual Sales value
+      if (whatsappId && client.manualSales) {
+        const totalValue = client.manualSales.reduce((acc, s) => acc + s.value, 0);
+        if (totalValue > 0) {
+          salesValueMap.set(name, (salesValueMap.get(name) || 0) + totalValue);
+          salesCountMap.set(name, (salesCountMap.get(name) || 0) + client.manualSales.length);
+        }
+      }
+    });
+
+    const distributionData = Array.from(distributionMap.entries()).map(([name, value]) => {
+      const account = whatsappAccounts.find(a => a.name === name);
+      return { 
+        name, 
+        value, 
+        color: account ? account.color : '#cbd5e1' 
+      };
+    }).sort((a, b) => b.value - a.value);
+
+    // For sales data, always include all accounts even if value is 0
+    const salesData = whatsappAccounts.map(acc => ({
+      name: acc.name,
+      value: salesValueMap.get(acc.name) || 0,
+      count: salesCountMap.get(acc.name) || 0,
+      color: acc.color
+    })).sort((a, b) => b.value - a.value);
+
+    // Also handle "Não Atribuído" if there were sales (unlikely due to UI logic but good for completeness)
+    if (salesValueMap.has('Não Atribuído')) {
+      salesData.push({
+        name: 'Não Atribuído',
+        value: salesValueMap.get('Não Atribuído') || 0,
+        count: salesCountMap.get('Não Atribuído') || 0,
+        color: '#cbd5e1'
+      });
+    }
+
+    // Peak Hour logic
+    const hourlyDistribution = Array.from({ length: 24 }, (_, i) => ({ 
+      hour: i, 
+      label: `${i}h`, 
+      count: 0, 
+      value: 0 
+    }));
+
+    // Day of week logic (0=Domingo, 1=Segunda...)
+    const dayLabels = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+    const dailyDistribution = dayLabels.map(label => ({
+      day: label,
+      count: 0,
+      value: 0
+    }));
+
+    manualSales.forEach(sale => {
+      // Historical data might not have a precise timestamp, fallback to date
+      const saleDate = sale.timestamp ? new Date(sale.timestamp) : new Date(sale.date + 'T12:00:00');
+      if (isNaN(saleDate.getTime())) return;
+
+      // Hourly
+      const hour = saleDate.getHours();
+      hourlyDistribution[hour].count += 1;
+      hourlyDistribution[hour].value += sale.value;
+
+      // Daily
+      const dayIndex = saleDate.getDay();
+      dailyDistribution[dayIndex].count += 1;
+      dailyDistribution[dayIndex].value += sale.value;
+    });
+
+    return { 
+      distributionData, 
+      salesData, 
+      hourlyDistribution,
+      dailyDistribution
+    };
+  }, [enrichedClients, whatsappAccounts, manualSales, clientTags, clientExtraData]);
+
+  // ============================================
+  // NEW DASHBOARD FILTERING & METRICS COMPILATION
+  // ============================================
+
+  const isWithinDashFilter = (itemTimestampOrDate: number | string) => {
+    if (dashDateFilter === 'all') return true;
+    
+    let itemTime = 0;
+    if (typeof itemTimestampOrDate === 'number') {
+      itemTime = itemTimestampOrDate;
+    } else {
+      itemTime = new Date(itemTimestampOrDate + 'T12:00:00').getTime();
+    }
+    if (isNaN(itemTime)) return false;
+
+    const now = new Date();
+    const startTime = new Date();
+
+    if (dashDateFilter === '7') {
+      startTime.setDate(now.getDate() - 7);
+      return itemTime >= startOfDay(startTime).getTime() && itemTime <= endOfDay(now).getTime();
+    } else if (dashDateFilter === '15') {
+      startTime.setDate(now.getDate() - 15);
+      return itemTime >= startOfDay(startTime).getTime() && itemTime <= endOfDay(now).getTime();
+    } else if (dashDateFilter === '30') {
+      startTime.setDate(now.getDate() - 30);
+      return itemTime >= startOfDay(startTime).getTime() && itemTime <= endOfDay(now).getTime();
+    } else if (dashDateFilter === '60') {
+      startTime.setDate(now.getDate() - 60);
+      return itemTime >= startOfDay(startTime).getTime() && itemTime <= endOfDay(now).getTime();
+    } else if (dashDateFilter === '90') {
+      startTime.setDate(now.getDate() - 90);
+      return itemTime >= startOfDay(startTime).getTime() && itemTime <= endOfDay(now).getTime();
+    } else if (dashDateFilter === 'custom') {
+      if (!dashStartDate) return true;
+      const start = startOfDay(new Date(dashStartDate + 'T00:00:00')).getTime();
+      const end = dashEndDate ? endOfDay(new Date(dashEndDate + 'T23:59:59')).getTime() : endOfDay(now).getTime();
+      return itemTime >= start && itemTime <= end;
+    }
+    return true;
+  };
+
+  const filteredSalesForDash = useMemo(() => {
+    return manualSales.filter(sale => isWithinDashFilter(sale.timestamp || sale.date));
+  }, [manualSales, dashDateFilter, dashStartDate, dashEndDate]);
+
+  const filteredClientsForDash = useMemo(() => {
+    return enrichedClients.filter(client => {
+      const clientTime = client.leads?.[0]?.timestamp || client.lastPurchaseTimestamp;
+      return isWithinDashFilter(clientTime);
+    });
+  }, [enrichedClients, dashDateFilter, dashStartDate, dashEndDate]);
+
+  const dashTotalCommission = useMemo(() => {
+    return filteredSalesForDash.reduce((acc, curr) => acc + curr.commission, 0);
+  }, [filteredSalesForDash]);
+
+  const dashTotalSalesCount = useMemo(() => {
+    return filteredSalesForDash.length;
+  }, [filteredSalesForDash]);
+
+  const dashDailySalesAndCommission = useMemo(() => {
+    const dailyMap = new Map<string, { date: string; formattedDate: string; count: number; commission: number; value: number }>();
+    filteredSalesForDash.forEach(sale => {
+      const rawDate = sale.date; // YYYY-MM-DD
+      let formattedDate = rawDate;
+      try {
+        const parts = rawDate.split('-');
+        if (parts.length === 3) {
+          formattedDate = `${parts[2]}/${parts[1]}/${parts[0]}`; // dd/mm/yyyy
+        }
+      } catch (_) {}
+      
+      const existing = dailyMap.get(rawDate) || { date: rawDate, formattedDate, count: 0, commission: 0, value: 0 };
+      existing.count += 1;
+      existing.commission += sale.commission;
+      existing.value += sale.value;
+      dailyMap.set(rawDate, existing);
+    });
+    return Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+  }, [filteredSalesForDash]);
+
+  const dashMonthlyCommissionTimeline = useMemo(() => {
+    const monthlyMap = new Map<string, { month: string; monthLabel: string; value: number; commission: number }>();
+    filteredSalesForDash.forEach(sale => {
+      const parts = sale.date.split('-');
+      if (parts.length < 2) return;
+      const monthKey = `${parts[0]}-${parts[1]}`; // YYYY-MM
+      const monthIndex = parseInt(parts[1], 10) - 1;
+      const year = parts[0];
+      const monthNames = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+      const monthLabel = `${monthNames[monthIndex]}/${year}`;
+      
+      const existing = monthlyMap.get(monthKey) || { month: monthKey, monthLabel, value: 0, commission: 0 };
+      existing.value += sale.value;
+      existing.commission += sale.commission;
+      monthlyMap.set(monthKey, existing);
+    });
+    return Array.from(monthlyMap.values()).sort((a, b) => a.month.localeCompare(b.month));
+  }, [filteredSalesForDash]);
+
+  const dashHourlyDistribution = useMemo(() => {
+    const distribution = Array.from({ length: 24 }, (_, i) => ({ 
+      hour: i, 
+      label: `${i}h`, 
+      count: 0, 
+      value: 0 
+    }));
+    filteredSalesForDash.forEach(sale => {
+      const saleDate = sale.timestamp ? new Date(sale.timestamp) : new Date(sale.date + 'T12:00:00');
+      if (isNaN(saleDate.getTime())) return;
+      const hour = saleDate.getHours();
+      distribution[hour].count += 1;
+      distribution[hour].value += sale.value;
+    });
+    return distribution;
+  }, [filteredSalesForDash]);
+
+  const dashWeeklyDistribution = useMemo(() => {
+    const dayLabels = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+    const distribution = dayLabels.map((day, idx) => ({
+      day,
+      idx: idx === 6 ? 0 : idx + 1, // mapping to javascript getDay() where 0=Sunday, 1=Monday
+      count: 0,
+      value: 0
+    }));
+    filteredSalesForDash.forEach(sale => {
+      const saleDate = sale.timestamp ? new Date(sale.timestamp) : new Date(sale.date + 'T12:00:00');
+      if (isNaN(saleDate.getTime())) return;
+      const dayIndex = saleDate.getDay();
+      const targetDay = distribution.find(d => d.idx === dayIndex);
+      if (targetDay) {
+        targetDay.count += 1;
+        targetDay.value += sale.value;
+      }
+    });
+    return distribution;
+  }, [filteredSalesForDash]);
+
+  const dashMonthlyDaysDistribution = useMemo(() => {
+    const dayMap = new Map<number, { day: number; label: string; count: number; value: number }>();
+    for (let i = 1; i <= 31; i++) {
+      dayMap.set(i, { day: i, label: `${i}`, count: 0, value: 0 });
+    }
+    filteredSalesForDash.forEach(sale => {
+      const saleDate = sale.timestamp ? new Date(sale.timestamp) : new Date(sale.date + 'T12:00:00');
+      if (isNaN(saleDate.getTime())) return;
+      const dayNum = saleDate.getDate();
+      const existing = dayMap.get(dayNum);
+      if (existing) {
+        existing.count += 1;
+        existing.value += sale.value;
+      }
+    });
+    return Array.from(dayMap.values()).sort((a, b) => a.day - b.day);
+  }, [filteredSalesForDash]);
+
+  const dashYearlyMonthsDistribution = useMemo(() => {
+    const monthNames = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+    const monthMap = new Map<number, { monthIndex: number; monthName: string; count: number; value: number }>();
+    for (let i = 0; i < 12; i++) {
+      monthMap.set(i, { monthIndex: i, monthName: monthNames[i], count: 0, value: 0 });
+    }
+    filteredSalesForDash.forEach(sale => {
+      const saleDate = sale.timestamp ? new Date(sale.timestamp) : new Date(sale.date + 'T12:00:00');
+      if (isNaN(saleDate.getTime())) return;
+      const monthIndex = saleDate.getMonth();
+      const existing = monthMap.get(monthIndex);
+      if (existing) {
+        existing.count += 1;
+        existing.value += sale.value;
+      }
+    });
+    return Array.from(monthMap.values()).sort((a, b) => a.monthIndex - b.monthIndex);
+  }, [filteredSalesForDash]);
+
+  const dashWhatsappDistribution = useMemo(() => {
+    const distributionMap = new Map<string, number>();
+    filteredClientsForDash.forEach(client => {
+      const tag = getClientTag(client);
+      if (tag === 'lixo') return;
+      const whatsappId = client.assignedWhatsappId;
+      const account = whatsappAccounts.find(a => a.id === whatsappId);
+      const name = account ? account.name : 'Não Atribuído';
+      distributionMap.set(name, (distributionMap.get(name) || 0) + 1);
+    });
+    return Array.from(distributionMap.entries()).map(([name, value]) => {
+      const account = whatsappAccounts.find(a => a.name === name);
+      return { 
+         name, 
+         value, 
+         color: account ? account.color : '#cbd5e1' 
+      };
+    }).sort((a, b) => b.value - a.value);
+  }, [filteredClientsForDash, whatsappAccounts]);
+
+  const dashWhatsappSales = useMemo(() => {
+    const salesValueMap = new Map<string, number>();
+    const salesCountMap = new Map<string, number>();
+    
+    filteredClientsForDash.forEach(client => {
+      const tag = getClientTag(client);
+      if (tag === 'lixo') return;
+      const whatsappId = client.assignedWhatsappId;
+      const account = whatsappAccounts.find(a => a.id === whatsappId);
+      const name = account ? account.name : 'Não Atribuído';
+      const relevantSales = (client.manualSales || []).filter(sale => isWithinDashFilter(sale.timestamp || sale.date));
+      const totalValue = relevantSales.reduce((acc, s) => acc + s.value, 0);
+      if (totalValue > 0) {
+        salesValueMap.set(name, (salesValueMap.get(name) || 0) + totalValue);
+        salesCountMap.set(name, (salesCountMap.get(name) || 0) + relevantSales.length);
+      }
+    });
+    
+    const salesData = whatsappAccounts.map(acc => ({
+      name: acc.name,
+      value: salesValueMap.get(acc.name) || 0,
+      count: salesCountMap.get(acc.name) || 0,
+      color: acc.color
+    })).sort((a, b) => b.value - a.value);
+
+    if (salesValueMap.has('Não Atribuído')) {
+      salesData.push({
+        name: 'Não Atribuído',
+        value: salesValueMap.get('Não Atribuído') || 0,
+        count: salesCountMap.get('Não Atribuído') || 0,
+        color: '#cbd5e1'
+      });
+    }
+    return salesData;
+  }, [filteredClientsForDash, whatsappAccounts, dashDateFilter, dashStartDate, dashEndDate]);
+
+  const dashLeadsComparisonTimeline = useMemo(() => {
+    const dailyMap = new Map<string, { date: string; formattedDate: string; novosLeads: number; reloginhos: number; vendidos: number }>();
+    const formatDateKey = (d: Date) => format(d, 'yyyy-MM-dd');
+    
+    let daysCount = 0;
+    if (dashDateFilter === '7') daysCount = 7;
+    else if (dashDateFilter === '15') daysCount = 15;
+    else if (dashDateFilter === '30') daysCount = 30;
+    else if (dashDateFilter === '60') daysCount = 60;
+    else if (dashDateFilter === '90') daysCount = 90;
+    
+    if (daysCount > 0) {
+      for (let i = daysCount - 1; i >= 0; i--) {
+        const d = new Date();
+        d.setDate(d.getDate() - i);
+        const k = formatDateKey(d);
+        const p = format(d, 'dd/MM/yyyy');
+        dailyMap.set(k, { date: k, formattedDate: p, novosLeads: 0, reloginhos: 0, vendidos: 0 });
+      }
+    }
+    
+    // 1. Novos Leads na Planilha
+    enrichedClients.forEach(client => {
+      client.leads.forEach(lead => {
+        const leadDate = lead.timestamp ? new Date(lead.timestamp) : new Date(lead.data + 'T12:00:00');
+        if (isNaN(leadDate.getTime())) return;
+        const k = formatDateKey(leadDate);
+        
+        if (isWithinDashFilter(leadDate.getTime())) {
+          if (!dailyMap.has(k)) {
+            const p = format(leadDate, 'dd/MM/yyyy');
+            dailyMap.set(k, { date: k, formattedDate: p, novosLeads: 0, reloginhos: 0, vendidos: 0 });
+          }
+          const existing = dailyMap.get(k)!;
+          existing.novosLeads += 1;
+        }
+      });
+    });
+    
+    // 2. Leads com Tag de Reloginho
+    Object.entries(clientTags).forEach(([clientKey, tagValue]) => {
+      if (tagValue === 'reloginho') {
+        const tsStr = tagTimestamps[clientKey];
+        if (tsStr) {
+          const tagDate = new Date(tsStr);
+          if (!isNaN(tagDate.getTime()) && isWithinDashFilter(tagDate.getTime())) {
+            const k = formatDateKey(tagDate);
+            if (!dailyMap.has(k)) {
+              const p = format(tagDate, 'dd/MM/yyyy');
+              dailyMap.set(k, { date: k, formattedDate: p, novosLeads: 0, reloginhos: 0, vendidos: 0 });
+            }
+            const existing = dailyMap.get(k)!;
+            existing.reloginhos += 1;
+          }
+        }
+      }
+    });
+    
+    // 3. Vendidos (vendas manuais)
+    manualSales.forEach(sale => {
+      const saleDate = sale.timestamp ? new Date(sale.timestamp) : new Date(sale.date + 'T12:00:00');
+      if (isNaN(saleDate.getTime())) return;
+      const k = formatDateKey(saleDate);
+      
+      if (isWithinDashFilter(saleDate.getTime())) {
+        if (!dailyMap.has(k)) {
+          const p = format(saleDate, 'dd/MM/yyyy');
+          dailyMap.set(k, { date: k, formattedDate: p, novosLeads: 0, reloginhos: 0, vendidos: 0 });
+        }
+        const existing = dailyMap.get(k)!;
+        existing.vendidos += 1;
+      }
+    });
+    
+    return Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+  }, [enrichedClients, clientTags, tagTimestamps, manualSales, dashDateFilter, dashStartDate, dashEndDate]);
+
+  const dashTagsDistribution = useMemo(() => {
+    let lixo = 0;
+    let reloginho = 0;
+    let vendido = 0;
+    let falha = 0; 
+    let sucesso = 0; 
+    let semTag = 0;
+    
+    filteredClientsForDash.forEach(client => {
+      const tag = getClientTag(client);
+      if (!tag) {
+        semTag++;
+      } else if (tag === 'lixo') {
+        lixo++;
+      } else if (tag === 'reloginho') {
+        reloginho++;
+      } else if (tag === 'vendido') {
+        vendido++;
+      } else if (tag === 'contato_falha') {
+        falha++;
+      } else if (tag === 'contato_sucesso') {
+        sucesso++;
+      } else {
+        semTag++;
+      }
+    });
+    
+    return [
+      { name: "Sem Tag", value: semTag, color: "#cbd5e1" },
+      { name: "Reloginho", value: reloginho, color: "#f59e0b" },
+      { name: "Vendido", value: vendido, color: "#10b981" },
+      { name: "Contato Mal Sucedido", value: falha, color: "#8b5cf6" },
+      { name: "Contato Bem Sucedido", value: sucesso, color: "#06b6d4" },
+      { name: "Lixo", value: lixo, color: "#f43f5e" },
+    ].filter(item => item.value > 0);
+  }, [filteredClientsForDash, clientTags]);
+
+  const dashStatusDistribution = useMemo(() => {
+    const statusColorMap: Record<string, string> = {
+      "Aprovado": "#00BC7D",
+      "Pendente": "#FE9900",
+      "Cancelado": "#EC1A40",
+      "Recusado": "#EC1A40",
+      "Reembolsado": "#3b82f6",
+      "Carrinho Abandonado": "#8FA1B9",
+      "Expirado": "#F44900",
+      "Lixo": "#fda4af"
+    };
+    const statusMap = new Map<string, number>();
+    filteredClientsForDash.forEach(client => {
+      const status = client.status || 'Sem status';
+      statusMap.set(status, (statusMap.get(status) || 0) + 1);
+    });
+    
+    return Array.from(statusMap.entries()).map(([name, value]) => ({
+      name,
+      value,
+      color: statusColorMap[name] || "#94a3b8"
+    })).sort((a, b) => b.value - a.value);
+  }, [filteredClientsForDash]);
+
+  const dashProductDistribution = useMemo(() => {
+    const productMap = new Map<string, number>();
+    filteredClientsForDash.forEach(client => {
+      const productName = client.leads?.[0]?.produto || 'Não Especificado';
+      const cleanedName = productName.replace(/( - [0-9]+ Potes?)/gi, '').trim();
+      productMap.set(cleanedName, (productMap.get(cleanedName) || 0) + 1);
+    });
+    
+    return Array.from(productMap.entries()).map(([name, value]) => ({
+      name,
+      value
+    })).sort((a, b) => b.value - a.value).slice(0, 8);
+  }, [filteredClientsForDash]);
+
+  const dashLocationDistribution = useMemo(() => {
+    const dddStateMap: Record<string, string> = {
+      '11': 'São Paulo (SP)', '12': 'São Paulo (SP)', '13': 'São Paulo (SP)', '14': 'São Paulo (SP)', '15': 'São Paulo (SP)', '16': 'São Paulo (SP)', '17': 'São Paulo (SP)', '18': 'São Paulo (SP)', '19': 'São Paulo (SP)',
+      '21': 'Rio de Janeiro (RJ)', '22': 'Rio de Janeiro (RJ)', '24': 'Rio de Janeiro (RJ)',
+      '27': 'Espírito Santo (ES)', '28': 'Espírito Santo (ES)',
+      '31': 'Minas Gerais (MG)', '32': 'Minas Gerais (MG)', '33': 'Minas Gerais (MG)', '34': 'Minas Gerais (MG)', '35': 'Minas Gerais (MG)', '37': 'Minas Gerais (MG)', '38': 'Minas Gerais (MG)',
+      '41': 'Paraná (PR)', '42': 'Paraná (PR)', '43': 'Paraná (PR)', '44': 'Paraná (PR)', '45': 'Paraná (PR)', '46': 'Paraná (PR)',
+      '47': 'Santa Catarina (SC)', '48': 'Santa Catarina (SC)', '49': 'Santa Catarina (SC)',
+      '51': 'Rio Grande do Sul (RS)', '53': 'Rio Grande do Sul (RS)', '54': 'Rio Grande do Sul (RS)', '55': 'Rio Grande do Sul (RS)',
+      '61': 'Distrito Federal (DF)',
+      '62': 'Goiás (GO)', '64': 'Goiás (GO)',
+      '63': 'Tocantins (TO)',
+      '65': 'Mato Grosso (MT)', '66': 'Mato Grosso (MT)',
+      '67': 'Mato Grosso do Sul (MS)',
+      '68': 'Acre (AC)',
+      '69': 'Rondônia (RO)',
+      '71': 'Bahia (BA)', '73': 'Bahia (BA)', '74': 'Bahia (BA)', '75': 'Bahia (BA)', '77': 'Bahia (BA)',
+      '79': 'Sergipe (SE)',
+      '81': 'Pernambuco (PE)', '87': 'Pernambuco (PE)',
+      '82': 'Alagoas (AL)',
+      '83': 'Paraíba (PB)',
+      '84': 'Rio Grande do Norte (RN)',
+      '85': 'Ceará (CE)', '88': 'Ceará (CE)',
+      '86': 'Piauí (PI)', '89': 'Piauí (PI)',
+      '91': 'Pará (PA)', '93': 'Pará (PA)', '94': 'Pará (PA)',
+      '92': 'Amazonas (AM)', '97': 'Amazonas (AM)',
+      '95': 'Roraima (RR)',
+      '96': 'Amapá (AP)',
+      '98': 'Maranhão (MA)', '99': 'Maranhão (MA)'
+    };
+    const getBrazilLocalFromPhone = (phone: string): string => {
+      if (!phone) return 'Não Especificado';
+      const cleaned = phone.replace(/\D/g, '');
+      let withoutDDI = cleaned;
+      if (cleaned.startsWith('55') && cleaned.length >= 10) {
+        withoutDDI = cleaned.substring(2);
+      }
+      if (withoutDDI.length >= 2) {
+        const ddd = withoutDDI.substring(0, 2);
+        return dddStateMap[ddd] || `Outros (DDD ${ddd})`;
+      }
+      return 'Sem DDD';
+    };
+    
+    const localMap = new Map<string, number>();
+    filteredClientsForDash.forEach(client => {
+      const loc = getBrazilLocalFromPhone(client.telefone);
+      localMap.set(loc, (localMap.get(loc) || 0) + 1);
+    });
+    
+    return Array.from(localMap.entries())
+      .map(([name, value]) => ({ name, value }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 8);
+  }, [filteredClientsForDash]);
+
+  const copyToClipboard = (text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const copyTop10Clients = () => {
+    const top10 = filteredClients.slice(0, 10);
+    if (top10.length === 0) return;
+    
+    const textToCopy = top10.map(client => {
+      const lastLead = client.leads[0];
+      const prod = lastLead?.produto || 'Sem produto';
+      const status = client.status || 'Sem status';
+      return `${client.nome} - ${client.telefone} - ${prod} - ${status}`;
+    }).join('\n');
+    
+    navigator.clipboard.writeText(textToCopy);
+    setTop10Copied(true);
+    setTimeout(() => setTop10Copied(false), 2000);
+  };
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-modern-bg font-sans">
+      {/* Main Content */}
+      <main className="flex-1 flex flex-col overflow-hidden">
+        {/* Header - Simple Style */}
+        <header className="h-20 px-10 glass-header flex items-center justify-between shrink-0 z-10">
+          <div className="flex items-center gap-6">
+            <div className="w-10 h-10 bg-modern-primary rounded-xl flex items-center justify-center text-white shadow-lg shadow-modern-primary/20">
+              <Package size={20} />
+            </div>
+            <div className="flex items-center gap-4">
+              <h1 className="text-lg font-bold tracking-tight text-modern-text">Dominus CRM</h1>
+              <div className="h-4 w-px bg-modern-border" />
+              <p className="text-xs font-semibold text-modern-secondary">Controle de Leads</p>
+            </div>
+            {effectiveOwnerEmail && user && effectiveOwnerEmail !== user.email && (
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-black uppercase tracking-tighter rounded-md">
+                <Users size={12} className="text-emerald-500" />
+                Dono: {effectiveOwnerEmail.split('@')[0]}
+              </div>
+            )}
+            <div className="flex items-center gap-2 ml-4">
+              <button 
+                onClick={() => setShowOnlyManualSales(!showOnlyManualSales)}
+                className={cn(
+                  "px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider border transition-all rounded-md",
+                  showOnlyManualSales 
+                    ? "bg-emerald-600 border-emerald-600 text-white" 
+                    : "bg-white border-modern-border text-modern-secondary hover:border-modern-primary"
+                )}
+              >
+                {showOnlyManualSales ? "Mostrando: Com Vendas" : "Filtrar: Com Vendas"}
+              </button>
+            </div>
+          </div>
+          
+          <div className="flex items-center gap-6">
+            <div className="hidden lg:flex gap-6">
+              <div className="text-right">
+                <p className="text-[9px] font-bold uppercase tracking-wider text-modern-secondary">Minha Comissão</p>
+                <p className="text-sm font-bold text-emerald-600">
+                  {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(stats.totalCommission)}
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-[9px] font-bold uppercase tracking-wider text-modern-secondary">Vendas Manuais</p>
+                <p className="text-sm font-bold text-modern-text">
+                  {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(stats.manualRevenue)}
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-[9px] font-bold uppercase tracking-wider text-modern-secondary">Total Planilha</p>
+                <p className="text-sm font-bold text-modern-text">
+                  {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(stats.totalRevenue)}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+               <button 
+                onClick={() => setView(view === 'followup' ? 'crm' : 'followup')}
+                className={cn(
+                  "w-10 h-10 border border-modern-border rounded-lg flex items-center justify-center transition-all shadow-sm",
+                  view === 'followup' ? "bg-modern-primary text-white" : "bg-white text-modern-secondary hover:text-modern-primary"
+                )}
+                title="Ver Follow-up"
+              >
+                <Clock size={18} />
+              </button>
+              <button 
+                onClick={() => setView(view === 'dashboard' ? 'crm' : 'dashboard')}
+                className={cn(
+                  "w-10 h-10 border border-modern-border rounded-lg flex items-center justify-center transition-all shadow-sm",
+                  view === 'dashboard' ? "bg-modern-primary text-white" : "bg-white text-modern-secondary hover:text-modern-primary"
+                )}
+                title={view === 'dashboard' ? "Ver CRM" : "Ver Dashboard"}
+              >
+                {view === 'dashboard' ? <Users size={18} /> : <LayoutDashboard size={18} />}
+              </button>
+              <button 
+                onClick={() => setShowSettings(true)}
+                className="w-10 h-10 bg-white border border-modern-border rounded-lg flex items-center justify-center text-modern-secondary hover:text-modern-primary transition-all shadow-sm"
+                title="Configurações de Sincronização"
+              >
+                <Settings size={18} />
+              </button>
+              <button 
+                onClick={() => setShowWhatsappManager(true)}
+                className="w-10 h-10 bg-white border border-modern-border rounded-lg flex items-center justify-center text-modern-secondary hover:text-emerald-600 transition-all shadow-sm"
+                title="Gerenciar WhatsApps"
+              >
+                <Phone size={18} />
+              </button>
+              <button 
+                onClick={fetchData}
+                disabled={refreshing}
+                className="w-10 h-10 bg-white border border-modern-border rounded-lg flex items-center justify-center text-modern-secondary hover:text-modern-primary transition-all disabled:opacity-30 shadow-sm"
+              >
+                <RefreshCw size={18} strokeWidth={2.5} className={cn(refreshing && "animate-spin")} />
+              </button>
+            </div>
+          </div>
+        </header>
+        
+        <div className="flex-1 overflow-hidden flex flex-col">
+          {fetchError && (
+            <div className="mx-6 mt-4 p-4 bg-rose-50 border border-rose-200 rounded-lg flex items-center justify-between text-rose-800 text-xs font-semibold gap-4 shadow-sm relative z-50">
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shrink-0"></span>
+                <span>{fetchError} (Verifique se sua planilha do Google Sheets está pública ou se excedeu o limite de requisições)</span>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <button 
+                  onClick={() => {
+                    setFetchError(null);
+                    fetchData();
+                  }}
+                  className="px-2.5 py-1 bg-white border border-rose-300 hover:bg-rose-100 text-rose-700 transition-all font-bold uppercase tracking-wider text-[10px] rounded cursor-pointer"
+                >
+                  Tentar Novamente
+                </button>
+                <button 
+                  onClick={() => {
+                    setShowSettings(true);
+                  }}
+                  className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white transition-all font-bold uppercase tracking-wider text-[10px] rounded cursor-pointer"
+                >
+                  Ajustar URL
+                </button>
+                <button 
+                  onClick={() => setFetchError(null)}
+                  className="text-rose-400 hover:text-rose-600 font-bold px-1 text-sm cursor-pointer"
+                  title="Fechar"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
+          {view === 'followup' ? (
+            <div className="flex-1 overflow-y-auto p-6 space-y-6 md:p-8 md:space-y-8 custom-scrollbar">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-xl font-bold text-modern-text">Dashboard de Follow-up</h2>
+                  <p className="text-[10px] font-black uppercase tracking-widest text-modern-secondary mt-1">
+                    {followupMode === 'automatic' ? 'Leads aguardando retorno baseado em regras de tempo' : 'Gerencie e agende follow-ups manuais de clientes'}
+                  </p>
+                </div>
+                
+                {/* Segmented Switch: Automático vs Manual */}
+                <div className="bg-slate-100 p-1 rounded-xl flex items-center gap-1 shrink-0 border border-modern-border select-none self-start">
+                  <button
+                    onClick={() => setFollowupMode('automatic')}
+                    className={cn(
+                      "px-4 py-2 text-xs font-black uppercase tracking-wider rounded-lg transition-all",
+                      followupMode === 'automatic'
+                        ? "bg-white text-modern-primary shadow-sm"
+                        : "text-modern-secondary hover:text-modern-primary"
+                    )}
+                  >
+                    Automático
+                  </button>
+                  <button
+                    onClick={() => setFollowupMode('manual')}
+                    className={cn(
+                      "px-4 py-2 text-xs font-black uppercase tracking-wider rounded-lg transition-all",
+                      followupMode === 'manual'
+                        ? "bg-white text-modern-primary shadow-sm"
+                        : "text-modern-secondary hover:text-modern-primary"
+                    )}
+                  >
+                    Manual
+                  </button>
+                </div>
+              </div>
+
+              {followupMode === 'automatic' ? (
+                <div className="bg-white rounded-xl border border-modern-border shadow-sm overflow-hidden flex flex-col">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-separate border-spacing-0 bg-white">
+                      <thead>
+                        <tr className="bg-[#f8f9fa]">
+                          <th className="px-3 py-1.5 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0] text-center w-[140px]">Ações</th>
+                          <th className="px-3 py-1.5 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0]">WhatsApp / Zap</th>
+                          <th className="px-3 py-1.5 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0]">Nome</th>
+                          <th className="px-3 py-1.5 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0]">Telefone</th>
+                          <th className="px-3 py-1.5 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0]">Motivo Follow-up</th>
+                          <th className="px-3 py-1.5 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0]">Tempo Decorrido</th>
+                          <th className="px-3 py-1.5 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-[#dadce0] text-center w-48">Ação Rápida</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {followupClients.map(client => {
+                          const clientKey = client.key;
+                          const currentTag = clientTags[clientKey];
+                          const tagDateStr = tagTimestamps[clientKey];
+                          const pStatus = paymentStatuses[clientKey];
+                          const potCount = potsCounts[clientKey];
+                          const now = new Date();
+                          const assignedAcc = whatsappAccounts.find(a => a.id === client.assignedWhatsappId);
+
+                          let reason = "";
+                          let displayTime = "";
+                          
+                          if (currentTag === 'reloginho' && tagDateStr) {
+                             reason = "Follow-up Manual (Reloginho)";
+                             displayTime = `${differenceInDays(now, new Date(tagDateStr))} dias`;
+                          } else if (pStatus?.status === 'pix_enviado' && pStatus?.updatedAt) {
+                             reason = "Cobrança de Pix Enviado";
+                             displayTime = `${differenceInHours(now, new Date(pStatus.updatedAt))} horas`;
+                          } else if (pStatus?.status === 'link_enviado' && pStatus?.updatedAt) {
+                             reason = "Cobrança de Link de Pagamento";
+                             displayTime = `${differenceInHours(now, new Date(pStatus.updatedAt))} horas`;
+                          } else if (pStatus?.status === 'boleto_enviado' && pStatus?.updatedAt) {
+                             reason = "Cobrança de Boleto";
+                             displayTime = `${differenceInDays(now, new Date(pStatus.updatedAt))} dias`;
+                          } else if (potCount > 0 && client.lastPurchaseDate) {
+                             reason = `Recompra - ${potCount} Pote(s)`;
+                             displayTime = `${differenceInDays(now, new Date(client.lastPurchaseDate))} dias desde a compra`;
+                          }
+
+                          return (
+                            <tr key={client.key} className="hover:bg-slate-50 transition-all cursor-pointer text-xs" onClick={() => { setSelectedClient(client); setView('crm'); }}>
+                              
+                              {/* 1. Column: Action/Tag selection buttons identical to main table */}
+                              <td className="px-3 py-1 border-b border-r border-[#dadce0]" onClick={e => e.stopPropagation()}>
+                                <div className="flex items-center gap-1 justify-center">
+                                  <button 
+                                    onClick={() => toggleTag(clientKey, 'reloginho')}
+                                    className={cn(
+                                      "w-6 h-6 rounded-md flex items-center justify-center transition-all border",
+                                      currentTag === 'reloginho' 
+                                        ? "bg-amber-100 border-amber-200 text-amber-600" 
+                                        : "bg-white border-[#dadce0] text-[#5f6368] hover:bg-slate-50"
+                                    )}
+                                    title="Pendente (Follow-up)"
+                                  >
+                                    <Clock size={12} />
+                                  </button>
+                                  <button 
+                                    onClick={() => toggleTag(clientKey, 'contato_sucesso')}
+                                    className={cn(
+                                      "w-6 h-6 rounded-md flex items-center justify-center transition-all border",
+                                      currentTag === 'contato_sucesso' 
+                                        ? "bg-emerald-100 border-emerald-200 text-emerald-600" 
+                                        : "bg-white border-[#dadce0] text-[#5f6368] hover:bg-slate-50"
+                                    )}
+                                    title="Contato Bem Sucedido"
+                                  >
+                                    <UserCheck size={12} />
+                                  </button>
+                                  <button 
+                                    onClick={() => toggleTag(clientKey, 'contato_falha')}
+                                    className={cn(
+                                      "w-6 h-6 rounded-md flex items-center justify-center transition-all border",
+                                      currentTag === 'contato_falha' 
+                                        ? "bg-purple-100 border-purple-200 text-purple-600" 
+                                        : "bg-white border-[#dadce0] text-[#5f6368] hover:bg-slate-50"
+                                    )}
+                                    title="Contato Mal Sucedido"
+                                  >
+                                    <UserX size={12} className={cn(currentTag === 'contato_falha' && "text-purple-600")} />
+                                  </button>
+                                  <button 
+                                    onClick={() => toggleTag(clientKey, 'vendido')}
+                                    className={cn(
+                                      "w-6 h-6 rounded-md flex items-center justify-center transition-all border",
+                                      currentTag === 'vendido' 
+                                        ? "bg-emerald-500 border-emerald-600 text-white" 
+                                        : "bg-white border-[#dadce0] text-[#5f6368] hover:bg-slate-50"
+                                    )}
+                                    title="Vendido"
+                                  >
+                                    <CheckCircle2 size={12} />
+                                  </button>
+                                  <button 
+                                    onClick={() => toggleTag(clientKey, 'lixo')}
+                                    className={cn(
+                                      "w-6 h-6 rounded-md flex items-center justify-center transition-all border",
+                                      currentTag === 'lixo' 
+                                        ? "bg-rose-100 border-rose-200 text-rose-600" 
+                                        : "bg-white border-[#dadce0] text-[#5f6368] hover:bg-slate-50"
+                                    )}
+                                    title="Lixo (Número Inválido)"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </div>
+                              </td>
+
+                              <td className="px-3 py-1 border-b border-r border-[#dadce0]" onClick={e => e.stopPropagation()}>
+                                {assignedAcc ? (
+                                  <span className="inline-block text-[10px] font-black text-white px-2.5 py-0.5 rounded shadow-sm" style={{ backgroundColor: assignedAcc.color }}>
+                                    {assignedAcc.name}
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] font-bold text-[#5f6368] bg-slate-100 px-2.5 py-0.5 rounded border border-[#dadce0]">
+                                    Sem Zap
+                                  </span>
+                                )}
+                              </td>
+
+                              <td className="px-3 py-1 border-b border-r border-[#dadce0]">
+                                <div className="flex items-center gap-3">
+                                  <div className="w-7 h-7 rounded-full flex items-center justify-center bg-modern-primary/10 text-modern-primary font-black text-xs shrink-0">
+                                    {client.nome.charAt(0)}
+                                  </div>
+                                  <p className="text-xs font-bold text-modern-text truncate">{client.nome}</p>
+                                </div>
+                              </td>
+
+                              <td className="px-3 py-1 border-b border-r border-[#dadce0]">
+                                <p className="text-xs font-bold text-modern-secondary">{client.telefone}</p>
+                              </td>
+
+                              <td className="px-3 py-1 border-b border-r border-[#dadce0]">
+                                <div className="flex items-center gap-1.5">
+                                   <AlertCircle size={13} className="text-orange-500 shrink-0" />
+                                   <span className="text-[10px] font-bold text-modern-text uppercase tracking-tight">{reason}</span>
+                                </div>
+                              </td>
+
+                              <td className="px-3 py-1 border-b border-r border-[#dadce0]">
+                                 <p className="text-xs font-bold text-modern-secondary">{displayTime}</p>
+                              </td>
+
+                              <td className="px-3 py-1 border-b border-[#dadce0]" onClick={e => e.stopPropagation()}>
+                                <div className="flex items-center justify-center gap-1.5">
+                                   <button 
+                                     onClick={() => {
+                                       const msg = `Olá ${client.nome}, estou passando para...`;
+                                       const url = `https://wa.me/${client.telefone.replace(/\D/g, '')}?text=${encodeURIComponent(msg)}`;
+                                       window.open(url, '_blank');
+                                     }}
+                                     className="px-2.5 py-1 bg-emerald-600 text-white text-[9px] font-black uppercase tracking-wider rounded shadow-sm hover:bg-emerald-700 transition-all shrink-0"
+                                   >
+                                     Zap
+                                   </button>
+                                   <button 
+                                     onClick={() => {
+                                        toggleTag(client.key, 'contato_sucesso');
+                                     }}
+                                     className="px-2.5 py-1 bg-white border border-modern-border text-modern-secondary text-[9px] font-black uppercase tracking-wider rounded hover:bg-slate-50 transition-all shrink-0"
+                                   >
+                                     Resolvido
+                                   </button>
+                                </div>
+                              </td>
+
+                            </tr>
+                          );
+                        })}
+                        {followupClients.length === 0 && (
+                          <tr>
+                            <td colSpan={7} className="px-4 py-16 text-center">
+                              <p className="text-[11px] font-bold text-modern-secondary uppercase tracking-widest">Tudo em dia! Nenhum follow-up automático pendente.</p>
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : (
+                /* MANUAL FOLLOW-UP MODE */
+                <div className="space-y-6">
+                  {/* Local / Form to Schedule Follow-up */}
+                  <div className="bg-white border border-modern-border rounded-xl p-5 shadow-sm space-y-4">
+                    <h3 className="text-xs font-bold text-modern-text uppercase tracking-wider border-b border-slate-100 pb-2">Agendar Novo Follow-up Manual</h3>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      {/* Search Client */}
+                      <div className="space-y-1.5 relative">
+                        <label className="text-[10px] font-black uppercase tracking-wider text-modern-secondary block">1. Buscar Cliente (Nome ou Telefone)</label>
+                        <div className="relative">
+                          <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-modern-secondary" size={14} />
+                          <input
+                            type="text"
+                            value={manualSearchQuery}
+                            onChange={(e) => {
+                              setManualSearchQuery(e.target.value);
+                              if (selectedManualClient) setSelectedManualClient(null);
+                            }}
+                            placeholder="Digite o nome ou telefone..."
+                            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-modern-border rounded-lg text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all"
+                          />
+                        </div>
+
+                        {/* Search Results Dropdown */}
+                        {manualFilteredClients.length > 0 && !selectedManualClient && (
+                          <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-modern-border rounded-lg shadow-lg z-30 overflow-hidden divide-y divide-slate-100 max-h-[180px] overflow-y-auto custom-scrollbar">
+                            {manualFilteredClients.map((client) => {
+                              const extra = clientExtraData[client.key] || {};
+                              const assignedAcc = whatsappAccounts.find(a => a.id === (extra.assignedWhatsappId || client.assignedWhatsappId));
+                              return (
+                                <button
+                                  key={client.key}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedManualClient(client);
+                                    setManualSearchQuery(client.nome);
+                                  }}
+                                  className="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 transition-all flex items-center justify-between"
+                                >
+                                  <div>
+                                    <p className="font-bold text-modern-text">{client.nome}</p>
+                                    <p className="text-[10px] text-modern-secondary">{client.telefone}</p>
+                                  </div>
+                                  {assignedAcc && (
+                                    <span className="text-[9px] font-black text-white px-2 py-0.5 rounded shadow-sm" style={{ backgroundColor: assignedAcc.color }}>
+                                      {assignedAcc.name}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Select Day */}
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-black uppercase tracking-wider text-modern-secondary block">2. Escolher o dia do Follow-up</label>
+                        <input
+                          type="date"
+                          value={manualFollowupDate}
+                          onChange={(e) => setManualFollowupDate(e.target.value)}
+                          className="w-full px-4 py-2 bg-slate-50 border border-modern-border rounded-lg text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all"
+                        />
+                      </div>
+
+                      {/* Observação */}
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-black uppercase tracking-wider text-modern-secondary block">3. Observação (Opcional)</label>
+                        <input
+                          type="text"
+                          value={manualFollowupObservacao}
+                          onChange={(e) => setManualFollowupObservacao(e.target.value)}
+                          placeholder="Ex: Ligar à tarde, oferecer desconto..."
+                          className="w-full px-4 py-2 bg-slate-50 border border-modern-border rounded-lg text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Selected Client Card Section */}
+                    {selectedManualClient && (() => {
+                      const extra = clientExtraData[selectedManualClient.key] || {};
+                      const assignedAcc = whatsappAccounts.find(a => a.id === (extra.assignedWhatsappId || selectedManualClient.assignedWhatsappId));
+                      return (
+                        <div className="p-3 bg-slate-50 border border-modern-border rounded-lg flex flex-col md:flex-row md:items-center justify-between gap-4">
+                          <div>
+                            <p className="text-[9px] font-black uppercase text-modern-secondary tracking-widest mb-1">Cliente Selecionado</p>
+                            <h4 className="text-xs font-bold text-modern-text">{selectedManualClient.nome}</h4>
+                            <p className="text-[11px] font-semibold text-modern-secondary">{selectedManualClient.telefone}</p>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <div className="text-right">
+                              <p className="text-[9px] font-black uppercase text-modern-secondary tracking-widest mb-0.5">WhatsApp / Zap Cadastrado</p>
+                              {assignedAcc ? (
+                                <span className="inline-block text-[10px] font-black text-white px-2.5 py-1 rounded shadow-sm" style={{ backgroundColor: assignedAcc.color }}>
+                                  {assignedAcc.name} ({assignedAcc.phoneNumber})
+                                </span>
+                              ) : (
+                                <span className="inline-block text-[10px] font-bold text-slate-500 bg-slate-200 px-2 py-0.5 rounded">
+                                  Sem Zap Vinculado
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!manualFollowupDate) {
+                                  alert("Por favor, selecione uma data para o agendamento.");
+                                  return;
+                                }
+                                try {
+                                  await addManualFollowup(selectedManualClient, manualFollowupDate, manualFollowupObservacao);
+                                  setSelectedManualClient(null);
+                                  setManualFollowupDate("");
+                                  setManualFollowupObservacao("");
+                                  setManualSearchQuery("");
+                                  alert("Agendamento efetuado com sucesso!");
+                                } catch (error: any) {
+                                  console.error("Erro no agendamento:", error);
+                                  alert("Falha ao salvar agendamento: " + (error?.message || error));
+                                }
+                              }}
+                              className="px-4 py-2.5 bg-modern-primary text-white text-[10px] font-black uppercase tracking-wider rounded-lg shadow-sm hover:bg-slate-800 transition-all self-end"
+                            >
+                              Agendar Follow-up
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Manual Followups List Table */}
+                  <div className="bg-white border border-modern-border rounded-xl shadow-sm overflow-hidden flex flex-col">
+                    <div className="p-4 border-b border-modern-border bg-slate-50">
+                      <h3 className="text-xs font-bold text-modern-text uppercase tracking-wider">Histórico e Agendamentos Manuais</h3>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-separate border-spacing-0 bg-white">
+                        <thead>
+                          <tr className="bg-[#f8f9fa]">
+                            <th className="px-3 py-2 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0]">Cliente</th>
+                            <th className="px-3 py-2 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0]">Data Agendada</th>
+                            <th className="px-3 py-2 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0]">WhatsApp / Zap</th>
+                            <th className="px-3 py-2 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-[#dadce0] text-center w-52">Ações</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {manualFollowups.map((f) => {
+                            const todayStr = format(new Date(), 'yyyy-MM-dd');
+                            const isTodayOrPast = f.date <= todayStr;
+                            return (
+                              <tr key={f.id} className="hover:bg-slate-50 transition-all text-xs">
+                                <td className="px-3 py-2 border-b border-r border-[#dadce0]">
+                                  <div>
+                                    <p className="font-bold text-modern-text">{f.nome}</p>
+                                    <p className="text-[10px] text-modern-secondary leading-tight">{f.telefone}</p>
+                                    {f.observacao && (
+                                      <p className="text-[10px] italic text-[#5f6368] mt-1 bg-slate-50 px-2 py-0.5 rounded border border-slate-100 inline-block font-medium">
+                                        Obs: {f.observacao}
+                                      </p>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 border-b border-r border-[#dadce0]">
+                                  <div className="flex items-center gap-1.5">
+                                    <Calendar size={12} className={cn(isTodayOrPast && f.status === 'pending' ? "text-rose-500" : "text-modern-secondary")} />
+                                    <span className={cn(
+                                      "font-bold",
+                                      isTodayOrPast && f.status === 'pending' ? "text-rose-600 underline" : f.status === 'sent' ? "text-emerald-600 line-through" : "text-modern-text"
+                                    )}>
+                                      {(() => {
+                                        try {
+                                          if (!f.date) return 'Sem Data';
+                                          if (f.date.includes('/')) return f.date;
+                                          if (f.date.includes('-')) {
+                                            const parts = f.date.split('T')[0].split('-');
+                                            if (parts.length === 3) {
+                                              return `${parts[2]}/${parts[1]}/${parts[0]}`;
+                                            }
+                                          }
+                                          return format(parse(f.date, 'yyyy-MM-dd', new Date()), 'dd/MM/yyyy');
+                                        } catch (e) {
+                                          return f.date || 'Sem Data';
+                                        }
+                                      })()}
+                                    </span>
+                                    {isTodayOrPast && f.status === 'pending' && (
+                                      <span className="text-[8px] bg-rose-100 text-rose-700 font-extrabold px-1.5 py-0.2 rounded animate-pulse uppercase tracking-tighter">Hoje!</span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 border-b border-r border-[#dadce0]">
+                                  <span className="text-[10px] font-bold text-modern-secondary">{f.zap}</span>
+                                </td>
+                                <td className="px-3 py-2 border-b border-[#dadce0]">
+                                  <div className="flex items-center justify-center gap-1.5">
+                                    {f.status === 'pending' ? (
+                                      <button
+                                        onClick={() => markManualFollowupSent(f.id, f.clientKey)}
+                                        className="px-2.5 py-1 bg-emerald-600 text-white text-[9px] font-black uppercase tracking-wider rounded shadow-sm hover:bg-emerald-700 transition-all shrink-0"
+                                      >
+                                        Concluir
+                                      </button>
+                                    ) : (
+                                      <span className="text-[9px] font-black text-emerald-700 bg-emerald-50 px-2 py-1 rounded uppercase tracking-wider border border-emerald-200">
+                                        Concluído
+                                      </span>
+                                    )}
+                                    <button
+                                      onClick={() => {
+                                        setEditingFollowupId(f.id);
+                                        setEditingFollowupDate(f.date || "");
+                                        setEditingFollowupObservacao(f.observacao || "");
+                                      }}
+                                      className="px-2 py-1 bg-white hover:bg-slate-50 border border-modern-border hover:border-slate-300 text-modern-secondary hover:text-modern-text rounded transition-all shrink-0"
+                                      title="Editar Follow-up"
+                                    >
+                                      <Edit size={12} />
+                                    </button>
+                                    <button
+                                      onClick={() => deleteManualFollowup(f.id)}
+                                      className="px-2 py-1 bg-white hover:bg-rose-50 border border-modern-border hover:border-rose-200 text-modern-secondary hover:text-rose-500 rounded transition-all shrink-0"
+                                      title="Deletar Follow-up"
+                                    >
+                                      <Trash2 size={12} />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                          {manualFollowups.length === 0 && (
+                            <tr>
+                              <td colSpan={4} className="px-4 py-12 text-center text-slate-400">
+                                <Calendar size={28} className="mx-auto mb-2 opacity-30 text-modern-secondary" />
+                                <p className="text-[10px] font-bold uppercase tracking-widest text-modern-secondary">Nenhum follow-up manual agendado.</p>
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                  
+                  {editingFollowupId && (
+                    <div className="fixed inset-0 z-[100] flex items-center justify-center clickable" onClick={e => e.stopPropagation()}>
+                      <div 
+                        onClick={() => setEditingFollowupId(null)}
+                        className="fixed inset-0 bg-modern-text/40 backdrop-blur-sm"
+                      />
+                      <div className="bg-white rounded-xl shadow-2xl p-6 w-full max-w-md border border-modern-border z-10 space-y-4 relative">
+                        <h3 className="text-sm font-extrabold text-modern-text uppercase tracking-wider border-b border-slate-100 pb-2">Editar Follow-up</h3>
+                        
+                        <div className="space-y-4">
+                          <div className="space-y-1.5">
+                            <label className="text-[10px] font-black uppercase tracking-wider text-modern-secondary block text-left">Data do Follow–up</label>
+                            <input
+                              type="date"
+                              value={editingFollowupDate}
+                              onChange={(e) => setEditingFollowupDate(e.target.value)}
+                              className="w-full px-4 py-2 bg-slate-50 border border-modern-border rounded-lg text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all text-left"
+                            />
+                          </div>
+                          
+                          <div className="space-y-1.5">
+                            <label className="text-[10px] font-black uppercase tracking-wider text-modern-secondary block text-left">Observação</label>
+                            <textarea
+                              value={editingFollowupObservacao}
+                              onChange={(e) => setEditingFollowupObservacao(e.target.value)}
+                              placeholder="Adicione observações..."
+                              rows={3}
+                              className="w-full px-4 py-2 bg-slate-50 border border-modern-border rounded-lg text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all resize-none text-left"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => setEditingFollowupId(null)}
+                            className="px-4 py-2 bg-white border border-modern-border text-modern-secondary text-[10px] font-black uppercase tracking-wider rounded-lg hover:bg-slate-50 transition-all"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await updateManualFollowup(editingFollowupId, {
+                                  date: editingFollowupDate,
+                                  observacao: editingFollowupObservacao
+                                });
+                                setEditingFollowupId(null);
+                                alert("Agendamento atualizado com sucesso!");
+                              } catch (err: any) {
+                                alert("Erro ao atualizar: " + (err.message || err));
+                              }
+                            }}
+                            className="px-4 py-2 bg-modern-primary text-white text-[10px] font-black uppercase tracking-wider rounded-lg shadow-sm hover:bg-slate-800 transition-all"
+                          >
+                            Salvar
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : view === 'crm' ? (
+            <>
+              <div className="px-10 py-6 flex flex-wrap items-center gap-6 shrink-0">
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-modern-secondary" size={18} />
+            <input 
+              type="text" 
+              placeholder="Pesquisar clientes..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-12 pr-4 py-3.5 bg-white border border-modern-border rounded-xl text-sm font-medium focus:outline-none focus:ring-4 focus:ring-modern-primary/5 transition-all placeholder:text-modern-secondary/40 shadow-sm"
+            />
+          </div>
+
+                      <div className="relative z-[60]">
+                        <button 
+                          onClick={() => setShowFilterMenu(!showFilterMenu)}
+                          className="flex items-center gap-3 bg-white border border-modern-border rounded-lg px-5 py-3 shadow-sm hover:bg-slate-50 transition-colors text-sm font-bold text-modern-text"
+                        >
+                          <Filter size={18} className="text-modern-secondary" />
+                          <span>Filtros</span>
+                          <ChevronDown size={16} className={cn("text-modern-secondary transition-transform", showFilterMenu && "rotate-180")} />
+                        </button>
+
+                        <AnimatePresence>
+                          {showFilterMenu && (
+                            <>
+                              <motion.div 
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                onClick={() => setShowFilterMenu(false)}
+                                className="fixed inset-0 z-[65]"
+                              />
+                              <motion.div 
+                                initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                                className="absolute right-0 mt-3 w-80 bg-white border border-modern-border rounded-xl shadow-2xl z-[70] overflow-hidden p-4 space-y-6"
+                              >
+                      {/* Período */}
+                      <div className="space-y-2">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary px-1">Período</p>
+                        <div className="grid grid-cols-2 gap-2">
+                          {[
+                            { id: 'all', label: 'Todos' },
+                            { id: 'today', label: 'Hoje' },
+                            { id: 'week', label: 'Semana' },
+                            { id: 'month', label: 'Mês' },
+                            { id: 'custom', label: 'Personalizado' }
+                          ].map((item) => (
+                            <button
+                              key={item.id}
+                              onClick={() => setFilterType(item.id as any)}
+                              className={cn(
+                                "text-left px-3 py-2 rounded-md text-[11px] font-bold transition-colors border",
+                                filterType === item.id 
+                                  ? "bg-modern-primary/10 border-modern-primary/20 text-modern-primary" 
+                                  : "bg-white border-modern-border text-modern-text hover:bg-slate-50"
+                              )}
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                        </div>
+                        {filterType === 'custom' && (
+                          <div className="mt-2 p-3 bg-slate-50 border border-modern-border rounded-lg space-y-3">
+                            <div className="space-y-1">
+                              <p className="text-[9px] font-bold uppercase text-modern-secondary">Início</p>
+                              <input 
+                                type="date" 
+                                value={customStartDate}
+                                onChange={(e) => setCustomStartDate(e.target.value)}
+                                className="w-full bg-white border border-modern-border rounded-md px-2 py-1.5 text-[11px] font-bold text-modern-text focus:outline-none"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <p className="text-[9px] font-bold uppercase text-modern-secondary">Fim</p>
+                              <input 
+                                type="date" 
+                                value={customEndDate}
+                                onChange={(e) => setCustomEndDate(e.target.value)}
+                                className="w-full bg-white border border-modern-border rounded-md px-2 py-1.5 text-[11px] font-bold text-modern-text focus:outline-none"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Status */}
+                      <div className="space-y-2">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary px-1">Status da Planilha</p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            onClick={() => setStatusFilter([])}
+                            className={cn(
+                              "col-span-2 text-left px-3 py-2 rounded-md text-[11px] font-bold transition-colors border",
+                              statusFilter.length === 0
+                                ? "bg-modern-primary/10 border-modern-primary/20 text-modern-primary font-extrabold"
+                                : "bg-white border-modern-border text-modern-text hover:bg-slate-50"
+                            )}
+                          >
+                            Todos os Status {statusFilter.length > 0 ? `(${statusFilter.length} selecionados)` : "• Ativo"}
+                          </button>
+                          {uniqueStatuses.map(status => {
+                            const isSelected = statusFilter.includes(status);
+                            return (
+                              <button
+                                key={status}
+                                onClick={() => {
+                                  if (isSelected) {
+                                    setStatusFilter(prev => prev.filter(s => s !== status));
+                                  } else {
+                                    setStatusFilter(prev => [...prev, status]);
+                                  }
+                                }}
+                                className={cn(
+                                  "text-left px-3 py-2 rounded-md text-[11px] font-bold transition-colors border truncate",
+                                  isSelected
+                                    ? "bg-modern-primary/10 border-modern-primary/20 text-modern-primary font-extrabold"
+                                    : "bg-white border-modern-border text-modern-text hover:bg-slate-50"
+                                )}
+                                title={status || 'Sem status'}
+                              >
+                                {status || 'Sem status'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Tags/Ações */}
+                      <div className="space-y-2">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary px-1">Ações / Tags</p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            onClick={() => setTagFilter([])}
+                            className={cn(
+                              "col-span-2 text-left px-3 py-2 rounded-md text-[11px] font-bold transition-colors border",
+                              tagFilter.length === 0
+                                ? "bg-modern-primary/10 border-modern-primary/20 text-modern-primary font-extrabold"
+                                : "bg-white border-modern-border text-modern-text hover:bg-slate-50"
+                            )}
+                          >
+                            Todas {tagFilter.length > 0 ? `(${tagFilter.length} selecionadas)` : "• Ativa"}
+                          </button>
+                          {[
+                            { id: 'enviar_msg', label: 'Enviar Msg' },
+                            { id: 'reloginho', label: 'Reloginho' },
+                            { id: 'contato_sucesso', label: 'Sucesso' },
+                            { id: 'contato_falha', label: 'Falha' },
+                            { id: 'vendido', label: 'Vendido' },
+                            { id: 'lixo', label: 'Lixo' }
+                          ].map((item) => {
+                            const isSelected = tagFilter.includes(item.id);
+                            return (
+                              <button
+                                key={item.id}
+                                onClick={() => {
+                                  if (isSelected) {
+                                    setTagFilter(prev => prev.filter(t => t !== item.id));
+                                  } else {
+                                    setTagFilter(prev => [...prev, item.id]);
+                                  }
+                                }}
+                                className={cn(
+                                  "text-left px-3 py-2 rounded-md text-[11px] font-bold transition-colors border",
+                                  isSelected
+                                    ? "bg-modern-primary/10 border-modern-primary/20 text-modern-primary font-extrabold"
+                                    : "bg-white border-modern-border text-modern-text hover:bg-slate-50"
+                                )}
+                              >
+                                {item.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <button 
+                        onClick={() => setShowFilterMenu(false)}
+                        className="w-full bg-modern-text text-white py-2.5 font-bold text-[11px] hover:bg-modern-text/90 transition-all rounded-md"
+                      >
+                        Fechar Filtros
+                      </button>
+                    </motion.div>
+                  </>
+                )}
+              </AnimatePresence>
+            </div>
+
+            <button 
+              onClick={copyTop10Clients}
+              disabled={filteredClients.length === 0}
+              className={cn(
+                "flex items-center gap-2 border rounded-lg px-5 py-3 shadow-sm transition-colors text-sm font-bold disabled:opacity-50 disabled:cursor-not-allowed",
+                top10Copied 
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-700" 
+                  : "bg-white border-modern-border text-modern-text hover:bg-slate-50"
+              )}
+              title="Copiar as 10 primeiras linhas de clientes aparecendo"
+            >
+              {top10Copied ? (
+                <>
+                  <CheckCircle2 size={18} className="text-emerald-600 animate-pulse" />
+                  <span>Copiado!</span>
+                </>
+              ) : (
+                <>
+                  <Copy size={18} className="text-modern-secondary" />
+                  <span>Copiar 10 Clientes</span>
+                </>
+              )}
+            </button>
+
+          <div className="flex-1" />
+          <p className="text-xs font-bold text-modern-secondary bg-white px-4 py-2 rounded-lg border border-modern-border shadow-sm">
+            {filteredClients.length} resultados
+          </p>
+        </div>
+
+        {/* Spreadsheet Area */}
+        <div className="flex-1 overflow-hidden px-10 pb-10 flex flex-col">
+          <div className="bg-white rounded-xl border border-modern-border shadow-sm overflow-hidden flex flex-col flex-1">
+            <div 
+              ref={tableContainerRef}
+              onScroll={handleScroll}
+              className="overflow-auto custom-scrollbar flex-1"
+            >
+              <table className="w-full text-left border-separate border-spacing-0 bg-white">
+                <thead>
+                  <tr className="bg-[#f8f9fa]">
+                    <th className="sticky top-0 z-20 px-2 py-1 text-[11px] font-medium text-[#5f6368] text-center border-b border-r border-[#dadce0] bg-[#f8f9fa] w-16">Linha</th>
+                    <th className="sticky top-0 z-20 px-3 py-1 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0] bg-[#f8f9fa] text-center">Ações</th>
+                    <th className="sticky top-0 z-20 px-3 py-1 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0] bg-[#f8f9fa] text-center w-12">Zap</th>
+                    <th className="sticky top-0 z-20 px-3 py-1 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0] bg-[#f8f9fa]">Cliente</th>
+                    <th className="sticky top-0 z-20 px-3 py-1 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0] bg-[#f8f9fa]">WhatsApp / Telefone</th>
+                    <th className="sticky top-0 z-20 px-3 py-1 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0] bg-[#f8f9fa]">E-mail</th>
+                    <th className="sticky top-0 z-20 px-3 py-1 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0] bg-[#f8f9fa]">Data/Hora</th>
+                    <th className="sticky top-0 z-20 px-3 py-1 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-r border-[#dadce0] bg-[#f8f9fa]">Status Atual</th>
+                    <th className="sticky top-0 z-20 px-3 py-1 text-[11px] font-medium text-[#5f6368] uppercase tracking-wider border-b border-[#dadce0] bg-[#f8f9fa]">Produto</th>
+                  </tr>
+                </thead>
+                <tbody className="bg-white">
+                  {loading ? (
+                    Array.from({ length: 20 }).map((_, i) => (
+                      <tr key={i} className="animate-pulse">
+                        <td colSpan={8} className="px-3 py-1 h-7 border-b border-[#dadce0]" />
+                      </tr>
+                    ))
+                  ) : pagedClients.map((client, idx) => {
+                    if (!client) return null;
+                    const clientKey = client.key;
+                    const manualTag = clientTags[clientKey];
+                    const currentTag = getClientTag(client);
+                    
+                    const lastLead = client.leads[0]; // Leads are sorted by timestamp desc
+                    const assignedAcc = whatsappAccounts.find(a => a.id === client.assignedWhatsappId);
+
+                    return (
+                      <motion.tr 
+                        key={clientKey}
+                        onClick={() => setSelectedClient(client)}
+                        className="group transition-colors cursor-pointer hover:bg-[#f1f3f4] relative hover:z-[200]"
+                        initial={false}
+                        animate={{ opacity: 1 }}
+                      >
+                        <td className="px-2 py-1 border-b border-r border-[#dadce0] bg-[#f8f9fa] text-center text-[10px] text-[#5f6368] font-medium">
+                          {lastLead?.rowNumber || '-'}
+                        </td>
+                        <td className="px-3 py-1 border-b border-r border-[#dadce0]">
+                          <div className="flex items-center justify-center gap-1" onClick={(e) => e.stopPropagation()}>
+                            {client.telefone && (
+                              <button 
+                                onClick={() => {
+                                  const prod = lastLead?.produto || 'Sem produto';
+                                  const status = client.status || 'Sem status';
+                                  copyToClipboard(`${client.nome} - ${client.telefone} - ${prod} - ${status}`);
+                                }}
+                                className="w-6 h-6 rounded-md flex items-center justify-center transition-all border bg-white border-[#dadce0] text-[#5f6368] hover:bg-slate-50"
+                                title="Copiar Nome + Tel + Produto + Status"
+                              >
+                                <Copy size={12} />
+                              </button>
+                            )}
+                            <button 
+                              onClick={() => toggleTag(clientKey, 'reloginho')}
+                              className={cn(
+                                "w-6 h-6 rounded-md flex items-center justify-center transition-all border",
+                                currentTag === 'reloginho' 
+                                  ? "bg-amber-100 border-amber-200 text-amber-600" 
+                                  : "bg-white border-[#dadce0] text-[#5f6368] hover:bg-slate-50"
+                              )}
+                              title="Pendente (Follow-up)"
+                            >
+                              <Clock size={12} />
+                            </button>
+                            <button 
+                              onClick={() => toggleTag(clientKey, 'contato_sucesso')}
+                              className={cn(
+                                "w-6 h-6 rounded-md flex items-center justify-center transition-all border",
+                                currentTag === 'contato_sucesso' 
+                                  ? "bg-emerald-100 border-emerald-200 text-emerald-600" 
+                                  : "bg-white border-[#dadce0] text-[#5f6368] hover:bg-slate-50"
+                              )}
+                              title="Contato Bem Sucedido"
+                            >
+                              <UserCheck size={12} />
+                            </button>
+                            <button 
+                              onClick={() => toggleTag(clientKey, 'contato_falha')}
+                              className={cn(
+                                "w-6 h-6 rounded-md flex items-center justify-center transition-all border",
+                                currentTag === 'contato_falha' 
+                                  ? "bg-purple-100 border-purple-200 text-purple-600" 
+                                  : "bg-white border-[#dadce0] text-[#5f6368] hover:bg-slate-50"
+                              )}
+                              title="Contato Mal Sucedido"
+                            >
+                              <UserX size={12} className={cn(currentTag === 'contato_falha' && "text-purple-600")} />
+                            </button>
+                            <button 
+                              onClick={() => toggleTag(clientKey, 'vendido')}
+                              className={cn(
+                                "w-6 h-6 rounded-md flex items-center justify-center transition-all border",
+                                currentTag === 'vendido' 
+                                  ? "bg-emerald-500 border-emerald-600 text-white" 
+                                  : "bg-white border-[#dadce0] text-[#5f6368] hover:bg-slate-50"
+                              )}
+                              title="Vendido"
+                            >
+                              <CheckCircle2 size={12} />
+                            </button>
+                            <button 
+                              onClick={() => toggleTag(clientKey, 'lixo')}
+                              className={cn(
+                                "w-6 h-6 rounded-md flex items-center justify-center transition-all border",
+                                currentTag === 'lixo' 
+                                  ? "bg-rose-100 border-rose-200 text-rose-600" 
+                                  : "bg-white border-[#dadce0] text-[#5f6368] hover:bg-slate-50"
+                              )}
+                              title="Lixo (Número Inválido)"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </td>
+                        <td className="px-3 py-1 border-b border-r border-[#dadce0] overflow-visible">
+                          <div className="flex items-center justify-center">
+                            <div className="relative group/zap" onClick={(e) => e.stopPropagation()}>
+                              <button 
+                                onClick={(e) => e.stopPropagation()}
+                                className={cn(
+                                  "w-6 h-6 rounded-md flex items-center justify-center transition-all border shadow-sm",
+                                  (client.assignedWhatsappId && assignedAcc)
+                                    ? "text-white" 
+                                    : "bg-white border-[#dadce0] text-[#5f6368] hover:border-emerald-500 hover:text-emerald-500"
+                                )}
+                                style={(client.assignedWhatsappId && assignedAcc) ? { backgroundColor: assignedAcc.color } : {}}
+                              >
+                                {(client.assignedWhatsappId && assignedAcc) ? (
+                                  <span className="text-[9px] font-black">{assignedAcc.identifier}</span>
+                                ) : (
+                                  <Phone size={11} />
+                                )}
+                              </button>
+                              
+                              <div className={cn(
+                                "absolute left-1/2 -translate-x-1/2 w-64 bg-white border border-modern-border shadow-[0_12px_40px_rgba(0,0,0,0.3)] opacity-0 invisible group-hover/zap:opacity-100 group-hover/zap:visible transition-all z-[300] rounded-xl overflow-hidden",
+                                idx < 10 ? "top-full mt-2" : "bottom-full mb-2"
+                              )}>
+                                <div className="p-3 border-b border-modern-border bg-slate-50 flex items-center justify-between">
+                                  <p className="text-[10px] font-black uppercase text-modern-secondary tracking-widest text-left">Atribuir WhatsApp</p>
+                                  <Phone size={12} className="text-modern-secondary" />
+                                </div>
+                                <div className="max-h-[350px] overflow-y-auto custom-scrollbar">
+                                  {client.assignedWhatsappId && (
+                                    <button 
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        updateClientExtra(clientKey, { assignedWhatsappId: "" });
+                                      }}
+                                      className="w-full text-left px-3 py-3 text-[10px] font-bold hover:bg-rose-50 flex items-center gap-2 border-b border-modern-border/30 text-rose-600 uppercase tracking-tighter transition-colors"
+                                    >
+                                      <div className="w-5 h-5 flex items-center justify-center bg-rose-100 text-rose-600 shrink-0">
+                                        <X size={12} />
+                                      </div>
+                                      Remover Atribuição
+                                    </button>
+                                  )}
+                                  {whatsappAccounts.map(acc => (
+                                    <button 
+                                      key={acc.id}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        updateClientExtra(clientKey, { assignedWhatsappId: acc.id });
+                                      }}
+                                      className={cn(
+                                        "w-full text-left px-3 py-2 text-[10px] font-bold hover:bg-slate-50 flex items-center gap-3 border-b border-modern-border/30 group/item transition-colors",
+                                        client.assignedWhatsappId === acc.id && "bg-emerald-50/50"
+                                      )}
+                                    >
+                                      <div className="w-6 h-6 flex items-center justify-center text-[10px] font-black text-white shrink-0 shadow-sm" style={{ backgroundColor: acc.color }}>
+                                        {acc.identifier}
+                                      </div>
+                                      <div className="flex flex-col min-w-0">
+                                        <span className="truncate text-modern-text leading-none mb-1">{acc.name}</span>
+                                        <span className="text-[8px] uppercase text-modern-secondary tracking-widest leading-none opacity-60">{acc.origin}</span>
+                                      </div>
+                                    </button>
+                                  ))}
+                                  {whatsappAccounts.length === 0 && (
+                                    <div className="px-4 py-8 text-[10px] text-modern-secondary text-center italic font-bold bg-slate-50/50 uppercase tracking-widest">
+                                      Nenhum Zap cadastrado.
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="p-2 border-t border-modern-border bg-slate-50">
+                                  <button 
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setShowWhatsappManager(true);
+                                    }}
+                                    className="w-full py-2 text-[9px] font-black uppercase text-modern-primary hover:text-modern-text transition-colors text-center"
+                                  >
+                                    Configurar Contas
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-3 py-1 border-b border-r border-[#dadce0]">
+                          <div className="flex items-center gap-2">
+                            <div className="w-5 h-5 rounded-md bg-modern-primary/10 flex items-center justify-center text-modern-primary font-bold text-[9px] shrink-0">
+                              {client.nome.charAt(0)}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-normal text-[#202124] truncate">{client.nome}</p>
+                            </div>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                copyToClipboard(client.nome);
+                              }}
+                              className="opacity-0 group-hover:opacity-100 p-1 hover:bg-gray-200 rounded-md transition-all text-[#5f6368]"
+                              title="Copiar nome"
+                            >
+                              <Copy size={11} />
+                            </button>
+                          </div>
+                        </td>
+                        <td className="px-3 py-1 border-b border-r border-[#dadce0]">
+                          <div className="flex items-center justify-between group/phone">
+                            <p className="text-xs font-normal text-[#3c4043] flex items-center gap-1.5">
+                              <Phone size={11} className="text-[#5f6368]" /> {client.telefone || <span className="text-rose-400 italic text-[9px]">Sem número</span>}
+                            </p>
+                            {client.telefone && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  copyToClipboard(client.telefone);
+                                }}
+                                className="opacity-0 group-hover/phone:opacity-100 p-1 hover:bg-gray-200 rounded-md transition-all text-[#5f6368]"
+                                title="Copiar telefone"
+                              >
+                                <Copy size={11} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-1 border-b border-r border-[#dadce0]">
+                          <div className="flex items-center justify-between group/email">
+                            <p className="text-xs font-normal text-[#5f6368] truncate max-w-[140px]">
+                              {client.email || <span className="text-rose-400 italic text-[9px]">Sem e-mail</span>}
+                            </p>
+                            {client.email && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  copyToClipboard(client.email);
+                                }}
+                                className="opacity-0 group-hover/email:opacity-100 p-1 hover:bg-gray-200 rounded-md transition-all text-[#5f6368] shrink-0"
+                                title="Copiar e-mail"
+                              >
+                                <Copy size={11} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-1 border-b border-r border-[#dadce0]">
+                          <div className="flex flex-col">
+                            <p className="text-xs font-normal text-[#202124]">{lastLead?.data}</p>
+                            <p className="text-[9px] text-[#5f6368]">{lastLead?.hora}</p>
+                          </div>
+                        </td>
+                        <td className="px-3 py-1 border-b border-r border-[#dadce0]">
+                          <div className="flex items-center gap-2">
+                            <div className={cn(
+                              "px-1.5 py-0.5 rounded-md text-[9px] font-medium uppercase tracking-wider",
+                              STATUS_THEMES[client.status]?.bg || "bg-slate-100",
+                              STATUS_THEMES[client.status]?.text || "text-slate-500"
+                            )}>
+                              {client.status}
+                            </div>
+                            <div className={cn(
+                              "px-2 py-0.5 rounded-md text-[8px] font-black uppercase shadow-sm flex items-center justify-center",
+                              !currentTag ? "bg-[#DBEAFE] text-blue-700" :
+                              (currentTag === 'pendente' || currentTag === 'reloginho') ? "bg-[#FEF3C6] text-amber-700" : 
+                              (currentTag === 'vendido' || currentTag === 'contato_sucesso') ? "bg-[#D0FBE5] text-emerald-700" :
+                              currentTag === 'contato_falha' ? "bg-[#F3E8FF] text-purple-700 border border-purple-200" :
+                              currentTag === 'lixo' ? "bg-[#FFE3E6] text-rose-700" :
+                              "bg-slate-100 text-slate-600"
+                            )}>
+                              {!currentTag ? 'Enviar Msg' : 
+                               (currentTag === 'pendente' || currentTag === 'reloginho') ? 'Pendente' : 
+                               (currentTag === 'vendido' || currentTag === 'contato_sucesso') ? 'Sucesso' : 
+                               currentTag === 'contato_falha' ? 'C. Falha' :
+                               currentTag === 'lixo' ? 'Lixo' :
+                               'Status'}
+                            </div>
+                            {lastLead?.tags && (
+                              <div className="px-1.5 py-0.5 rounded-[4px] bg-slate-800 text-white text-[8px] font-black uppercase tracking-tighter shadow-sm">
+                                {lastLead.tags}
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-1 border-b border-[#dadce0]">
+                          <div className="flex flex-col">
+                            <p className="text-xs font-semibold text-[#202124] truncate max-w-[200px]">
+                              {lastLead?.produto || '-'}
+                            </p>
+                          </div>
+                        </td>
+                      </motion.tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </>
+    ) : (
+      <DashboardView 
+        manualSales={manualSales}
+        enrichedClients={enrichedClients}
+        whatsappAccounts={whatsappAccounts}
+        clientTags={clientTags}
+        tagTimestamps={tagTimestamps}
+        getClientTag={getClientTag}
+        handleEditSale={handleEditSale}
+        handleDeleteSale={handleDeleteSale}
+      />
+    )}
+    </div>
+  </main>
+
+      {/* Detail Panel - Modern Style */}
+      <AnimatePresence>
+        {currentSelectedClient && (
+          <>
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setSelectedClient(null)}
+              className="fixed inset-0 z-40 bg-modern-text/20 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'spring', damping: 25, stiffness: 200 }}
+              className="fixed right-0 top-0 md:top-4 md:bottom-4 md:right-4 h-full md:h-[calc(100vh-2rem)] w-full max-w-xl bg-white md:rounded-3xl shadow-2xl border-l md:border border-slate-100 z-50 overflow-y-auto custom-scrollbar flex flex-col"
+            >
+              <div className="p-8">
+                <div className="flex items-center justify-between mb-8">
+                  <button 
+                    onClick={() => setSelectedClient(null)}
+                    className="w-10 h-10 bg-slate-50 border border-modern-border hover:bg-slate-100 rounded-xl flex items-center justify-center text-modern-secondary hover:text-modern-text transition-all"
+                  >
+                    <X size={20} />
+                  </button>
+                  <div className="text-right">
+                    <p className="text-[10px] font-black uppercase tracking-wider text-modern-secondary">Última Atividade</p>
+                    <p className="text-xs font-bold text-modern-text">{currentSelectedClient.lastPurchaseDate}</p>
+                  </div>
+                </div>
+
+                <div className="mb-10">
+                  {isEditingClientDetails ? (
+                    <div className="space-y-4 p-5 bg-slate-50 border border-modern-border rounded-xl mb-6">
+                      <h3 className="text-xs font-black uppercase tracking-wider text-modern-text">Editar Informações do Cliente</h3>
+                      
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-black uppercase text-modern-secondary block">Nome do Cliente</label>
+                        <input
+                          type="text"
+                          value={editClientName}
+                          onChange={(e) => setEditClientName(e.target.value)}
+                          className="w-full px-3 py-2 bg-white border border-modern-border rounded-lg text-xs font-bold focus:outline-none"
+                        />
+                      </div>
+                      
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="text-[10px] font-black uppercase text-modern-secondary block">Telefone / WhatsApp</label>
+                          <input
+                            type="text"
+                            value={editClientPhone}
+                            onChange={(e) => setEditClientPhone(e.target.value)}
+                            className="w-full px-3 py-2 bg-white border border-modern-border rounded-lg text-xs font-bold focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-[10px] font-black uppercase text-modern-secondary block">E-mail</label>
+                          <input
+                            type="email"
+                            value={editClientEmail}
+                            onChange={(e) => setEditClientEmail(e.target.value)}
+                            className="w-full px-3 py-2 bg-white border border-modern-border rounded-lg text-xs font-bold focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingClientDetails(false)}
+                          className="px-3 py-1.5 bg-white border border-modern-border text-modern-secondary text-[10px] font-black uppercase rounded-lg hover:bg-slate-100 transition-all"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!editClientName.trim()) {
+                              alert("O nome do cliente é obrigatório.");
+                              return;
+                            }
+                            try {
+                              await updateClientExtra(currentSelectedClient.key, {
+                                nome: editClientName,
+                                telefone: editClientPhone,
+                                email: editClientEmail
+                              });
+                              setIsEditingClientDetails(false);
+                            } catch (err: any) {
+                              alert("Erro ao salvar: " + (err.message || err));
+                            }
+                          }}
+                          className="px-3 py-1.5 bg-modern-primary text-white text-[10px] font-black uppercase rounded-lg hover:bg-slate-800 transition-all shadow-sm"
+                        >
+                          Salvar Cadastro
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-2 mb-3">
+                        <h2 className="text-3xl font-black tracking-tight text-modern-text leading-tight">{currentSelectedClient.nome}</h2>
+                        <button
+                          onClick={() => {
+                            setEditClientName(currentSelectedClient.nome || "");
+                            setEditClientEmail(currentSelectedClient.email || "");
+                            setEditClientPhone(currentSelectedClient.telefone || "");
+                            setIsEditingClientDetails(true);
+                          }}
+                          className="p-2 text-modern-secondary hover:text-modern-primary hover:bg-slate-50 border border-transparent hover:border-modern-border rounded-lg transition-all"
+                          title="Editar Cadastro"
+                        >
+                          <Edit size={16} />
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-3 text-xs font-bold text-modern-secondary mb-6">
+                        <p className="flex items-center gap-2 bg-slate-50/50 px-3 py-1.5 rounded-xl border border-modern-border/60"><AtSign size={14} /> {currentSelectedClient.email}</p>
+                        <p className="flex items-center gap-2 bg-slate-50/50 px-3 py-1.5 rounded-xl border border-modern-border/60"><Phone size={14} /> {currentSelectedClient.telefone}</p>
+                      </div>
+                    </>
+                  )}
+                  
+                  <div className="space-y-3.5">
+                    {/* Checkout Link */}
+                    {currentSelectedClient.leads?.[0]?.checkoutUrl && (
+                      <div className="flex items-center gap-3 bg-blue-50/40 p-4 border border-blue-100/80 rounded-xl">
+                        <div className="w-8 h-8 bg-blue-600 flex items-center justify-center text-white shrink-0 rounded-lg">
+                          <ExternalLink size={16} />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-[10px] font-black uppercase text-blue-600 tracking-tighter">Checkout da Venda</p>
+                          <p className="text-xs font-bold text-modern-text truncate">{currentSelectedClient.leads[0].checkoutUrl}</p>
+                        </div>
+                        <button 
+                          onClick={() => copyToClipboard(currentSelectedClient.leads![0].checkoutUrl!)}
+                          className="px-3 py-1.5 bg-white border border-blue-200 text-blue-600 text-[10px] font-black uppercase hover:bg-blue-50 transition-all shadow-sm flex items-center gap-1 rounded-lg"
+                        >
+                          <Copy size={12} /> Copiar
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Tracking Code */}
+                    <div className="flex items-center gap-3 bg-slate-50/50 p-4 border border-modern-border/60 rounded-xl">
+                      <div className="w-8 h-8 bg-modern-text flex items-center justify-center text-white shrink-0 rounded-lg">
+                        <Package size={16} />
+                      </div>
+                      <div className="flex-1">
+                        <p className="text-[10px] font-black uppercase text-modern-secondary tracking-tighter">Código de Rastreio</p>
+                        <input 
+                          type="text"
+                          placeholder="Digite o código de rastreio..."
+                          value={currentSelectedClient.trackingCode || ""}
+                          onChange={(e) => updateClientExtra(currentSelectedClient.key, { trackingCode: e.target.value })}
+                          className="w-full bg-transparent border-b border-modern-text/20 focus:border-modern-text focus:outline-none text-xs font-bold py-1 placeholder:text-modern-secondary/30"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Payment Status */}
+                    <div className="flex items-center gap-3 bg-slate-50/50 p-4 border border-modern-border/60 rounded-xl">
+                      <div className="w-8 h-8 bg-modern-text flex items-center justify-center text-white shrink-0 rounded-lg">
+                        <DollarSign size={16} />
+                      </div>
+                      <div className="flex-1">
+                        <p className="text-[10px] font-black uppercase text-modern-secondary tracking-tighter mb-2">Status de Pagamento Enviado</p>
+                        <div className="flex items-center gap-2">
+                          {[
+                            { id: 'link_enviado', label: 'Link de Pagamento', color: 'blue' },
+                            { id: 'pix_enviado', label: 'Chave Pix', color: 'emerald' },
+                            { id: 'boleto_enviado', label: 'Boleto Bancário', color: 'orange' }
+                          ].map((ps) => (
+                            <button
+                              key={ps.id}
+                              onClick={() => {
+                                updatePaymentStatus(currentSelectedClient.key, paymentStatuses[currentSelectedClient.key]?.status === ps.id ? null : ps.id as any);
+                              }}
+                              className={cn(
+                                "flex-1 px-3 py-2 text-[10px] font-black uppercase transition-all border rounded-lg",
+                                paymentStatuses[currentSelectedClient.key]?.status === ps.id
+                                  ? `bg-${ps.color}-600 border-${ps.color}-700 text-white shadow-sm`
+                                  : `bg-white border-slate-200 text-slate-400 hover:border-${ps.color}-300 hover:bg-slate-50`
+                              )}
+                            >
+                              {ps.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Manual Sales Section */}
+                <div className="mb-12 border-b border-modern-border pb-12">
+                  <div className="flex items-center justify-between mb-8">
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 bg-emerald-100 rounded-lg flex items-center justify-center text-emerald-600">
+                        <DollarSign size={18} />
+                      </div>
+                      <h4 className="text-xs font-extrabold uppercase tracking-[0.15em] text-modern-text">Vendas Diretas (WhatsApp)</h4>
+                    </div>
+                    <button 
+                      onClick={() => setShowAddSaleModal(true)}
+                      className="flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 text-[11px] font-bold hover:bg-emerald-700 transition-all shadow-sm rounded-lg"
+                    >
+                      <Plus size={16} /> Registrar Venda
+                    </button>
+                  </div>
+
+                  <div className="space-y-4">
+                    {currentSelectedClient.manualSales && currentSelectedClient.manualSales.length > 0 ? (
+                      [...currentSelectedClient.manualSales]
+                        .sort((a, b) => b.timestamp - a.timestamp)
+                        .map(sale => (
+                          <div key={sale.id} className="bg-slate-50 border border-modern-border p-5 flex items-center justify-between group/sale rounded-xl">
+                            <div>
+                              <p className="text-sm font-bold text-modern-text">{sale.productName}</p>
+                              <p className="text-[10px] font-bold text-modern-secondary uppercase tracking-wider">
+                                {(() => {
+                                  const [year, month, day] = sale.date.split('-');
+                                  return `${day}/${month}/${year}`;
+                                })()}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <div className="text-right">
+                                <p className="text-sm font-extrabold text-emerald-600">
+                                  {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(sale.value)}
+                                </p>
+                                <p className="text-[9px] font-bold text-modern-secondary uppercase">
+                                  {format(new Date(sale.timestamp), 'HH:mm')} • {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(sale.commission)}
+                                </p>
+                              </div>
+                              <div className="flex flex-col opacity-0 group-hover/sale:opacity-100 transition-all">
+                                <button 
+                                  onClick={() => handleEditSale(sale)}
+                                  className="p-1.5 text-modern-secondary hover:text-emerald-600 hover:bg-emerald-50 transition-all rounded-md"
+                                  title="Editar Venda"
+                                >
+                                  <Edit size={14} />
+                                </button>
+                                <button 
+                                  onClick={() => handleDeleteSale(sale.id)}
+                                  className="p-1.5 text-rose-400 hover:text-rose-600 hover:bg-rose-50 transition-all rounded-md"
+                                  title="Excluir Venda"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ))
+                    ) : (
+                      <div className="text-center py-10 bg-slate-50 border border-dashed border-modern-border rounded-xl">
+                        <p className="text-[11px] font-bold text-modern-secondary uppercase tracking-wider">Nenhuma venda manual registrada</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* History Section */}
+                <div className="flex-1">
+                  <div className="space-y-8 mb-12">
+                    {interactionLogs[currentSelectedClient.key] && (
+                      <div className="space-y-4">
+                        <p className="text-[10px] font-black uppercase text-modern-secondary tracking-widest border-b border-modern-border pb-2">Histórico de Interações</p>
+                        {interactionLogs[currentSelectedClient.key].map(log => (
+                          <div key={log.id} className="flex gap-4 items-start bg-emerald-50/30 p-4 border border-emerald-100 rounded-xl">
+                             <div className="w-6 h-6 bg-emerald-600 flex items-center justify-center shrink-0 rounded-md">
+                                {log.type === 'tag_change' ? <AlertCircle size={12} className="text-white" /> : <Database size={12} className="text-white" />}
+                             </div>
+                             <div>
+                               <p className="text-xs font-bold text-modern-text">{log.content}</p>
+                               <p className="text-[9px] font-black text-emerald-600 uppercase mt-1">{format(new Date(log.timestamp), "dd/MM 'às' HH:mm", { locale: ptBR })}</p>
+                             </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-3 mb-8">
+                    <div className="w-8 h-8 bg-modern-primary/10 rounded-lg flex items-center justify-center text-modern-primary">
+                      <History size={18} />
+                    </div>
+                    <h4 className="text-xs font-extrabold uppercase tracking-[0.15em] text-modern-text">Histórico de Atividade</h4>
+                  </div>
+
+                  <div className="space-y-8">
+                    {currentSelectedClient.leads.map((lead) => {
+                      const rawId = lead.id || lead.codPay || '';
+                      const saleId = `payt_${rawId}`.replace(/[^a-zA-Z0-9_\-]/g, '_');
+                      const isLeadAlreadySold = manualSales.some(s => s.id === saleId);
+                      return (
+                        <div key={lead.id} className="modern-card p-8 border-none shadow-sm bg-slate-50/50 rounded-2xl">
+                          <div className="flex justify-between items-start mb-6">
+                            <div>
+                              <p className="text-[10px] font-extrabold text-modern-secondary mb-2 flex items-center gap-2">
+                                <Calendar size={12} /> {lead.data} • {lead.hora}
+                              </p>
+                              <h5 className="text-lg font-bold text-modern-text">{lead.produto}</h5>
+                            </div>
+                            <div className="text-right">
+                              <p className="text-lg font-extrabold text-modern-primary mb-2">{lead.valor}</p>
+                              <div className="flex flex-col items-end gap-2">
+                                <span className={cn(
+                                  "text-[9px] font-extrabold uppercase tracking-widest px-2 py-1 rounded-md shadow-sm",
+                                  STATUS_THEMES[lead.status]?.bg || "bg-slate-100",
+                                  STATUS_THEMES[lead.status]?.text || "text-slate-500"
+                                )}>
+                                  {lead.status}
+                                </span>
+                                {lead.paymentMethod && (
+                                  <span className="text-[8px] font-bold text-modern-secondary uppercase tracking-wider bg-white border border-modern-border px-2 py-0.5 rounded-md">
+                                    {lead.paymentMethod}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-4">
+                            <button 
+                              onClick={() => handleGenerateMessage(lead)}
+                              className="modern-button text-xs py-3 px-8 rounded-lg"
+                            >
+                              Gerar Mensagem IA
+                            </button>
+
+                            {isLeadAlreadySold ? (
+                              <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-4 py-2.5 rounded-lg uppercase tracking-wider">
+                                <CheckCircle2 size={12} className="text-emerald-600" /> Vendido Payt ✅
+                              </span>
+                            ) : (
+                              <button 
+                                onClick={() => handleMarkLeadAsSold(currentSelectedClient.key, lead)}
+                                className="px-4 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-lg text-[10px] font-extrabold uppercase tracking-wider shadow-sm transition-all flex items-center gap-1.5 active:scale-95 duration-200 cursor-pointer"
+                              >
+                                Marcar como Vendido (Payt)
+                              </button>
+                            )}
+
+                            <div className="flex-1" />
+                            <p className="text-[10px] text-modern-secondary font-mono bg-white px-2 py-1 rounded-md border border-modern-border">ID: {lead.codPay}</p>
+                          </div>
+
+                          <AnimatePresence>
+                            {generating && selectedLead?.id === lead.id && (
+                              <motion.div 
+                                initial={{ opacity: 0, height: 0 }}
+                                animate={{ opacity: 1, height: 'auto' }}
+                                className="mt-6 p-5 bg-modern-primary/5 rounded-lg italic text-xs text-modern-primary font-medium border border-modern-primary/10"
+                              >
+                                Compondo abordagem personalizada com IA...
+                              </motion.div>
+                            )}
+                            {generatedMessage && selectedLead?.id === lead.id && (
+                              <motion.div 
+                                initial={{ opacity: 0, height: 0 }}
+                                animate={{ opacity: 1, height: 'auto' }}
+                                className="mt-6 space-y-5"
+                              >
+                                <div className="relative">
+                                  <textarea 
+                                    readOnly
+                                    value={generatedMessage}
+                                    className="w-full h-40 p-5 bg-white border border-modern-border rounded-xl text-xs font-medium text-modern-text focus:outline-none resize-none leading-relaxed shadow-inner"
+                                  />
+                                  <button 
+                                    onClick={() => copyToClipboard(generatedMessage)}
+                                    className="absolute bottom-4 right-4 p-3 bg-white rounded-xl shadow-lg border border-modern-border text-modern-secondary hover:text-modern-primary transition-all"
+                                  >
+                                    {copied ? <CheckCircle2 size={16} className="text-emerald-500" /> : <Copy size={16} />}
+                                  </button>
+                                </div>
+                                <div className="flex gap-4">
+                                  <a 
+                                    href={`https://wa.me/${currentSelectedClient.telefone.replace(/\D/g, '')}?text=${encodeURIComponent(generatedMessage)}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="modern-button flex-1 flex items-center justify-center gap-3"
+                                  >
+                                    <ExternalLink size={16} /> Enviar WhatsApp
+                                  </a>
+                                  <button 
+                                    onClick={() => {setGeneratedMessage(null); setSelectedLead(null);}}
+                                    className="modern-button-secondary"
+                                  >
+                                    Fechar
+                                  </button>
+                                </div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+      {/* Settings Modal */}
+      <AnimatePresence>
+        {showSettings && (
+          <>
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowSettings(false)}
+              className="fixed inset-0 z-[60] bg-modern-text/40 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-xl bg-white shadow-2xl z-[70] p-0 rounded-none border border-modern-border overflow-hidden"
+            >
+              <div className="flex items-center justify-between p-8 border-b border-modern-border">
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 bg-modern-primary/10 flex items-center justify-center text-modern-primary">
+                    <Settings size={18} />
+                  </div>
+                  <h3 className="text-lg font-bold text-modern-text uppercase tracking-widest">Configurações</h3>
+                </div>
+                <button onClick={() => setShowSettings(false)} className="text-modern-secondary hover:text-modern-text">
+                  <X size={20} />
+                </button>
+              </div>
+
+              {/* Tabs */}
+              <div className="flex border-b border-modern-border">
+                <button 
+                  onClick={() => setActiveSettingsTab('general')}
+                  className={cn(
+                    "flex-1 py-4 text-[10px] font-black uppercase tracking-widest transition-all",
+                    activeSettingsTab === 'general' ? "border-b-2 border-modern-primary text-modern-primary bg-slate-50" : "text-modern-secondary hover:bg-slate-50"
+                  )}
+                >
+                  Sincronização & Login
+                </button>
+                <button 
+                  onClick={() => setActiveSettingsTab('partners')}
+                  className={cn(
+                    "flex-1 py-4 text-[10px] font-black uppercase tracking-widest transition-all",
+                    activeSettingsTab === 'partners' ? "border-b-2 border-modern-primary text-modern-primary bg-slate-50" : "text-modern-secondary hover:bg-slate-50"
+                  )}
+                >
+                  Sócios & Domínio
+                </button>
+              </div>
+
+              <div className="p-8 max-h-[70vh] overflow-y-auto custom-scrollbar">
+                {activeSettingsTab === 'general' ? (
+                  <div className="space-y-6">
+                    <div className="p-4 bg-blue-50 border border-blue-100 text-blue-800 text-[10px] leading-relaxed uppercase font-bold">
+                      <p className="mb-2 flex items-center gap-2"><Database size={12} /> Integração com Planilha:</p>
+                      <ol className="list-decimal ml-4 space-y-1">
+                        <li>Na sua planilha, vá em Extensões &gt; Apps Script.</li>
+                        <li>Cole o código de sincronização.</li>
+                        <li>Implante como App da Web (acesso: Qualquer pessoa).</li>
+                        <li>Cole os URLs abaixo para receber leads e salvar vendas.</li>
+                      </ol>
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="space-y-2">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary">URL da Planilha de Importação (Leads CSV)</label>
+                        <input 
+                          type="text" 
+                          value={sheetCsvUrl}
+                          onChange={(e) => setSheetCsvUrl(e.target.value)}
+                          placeholder="Link para a exportação CSV da Planilha"
+                          className="w-full px-4 py-3 bg-slate-50 border border-modern-border rounded-none text-sm font-medium focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all"
+                        />
+                        <p className="text-[9px] text-modern-secondary font-medium px-1">Insira a URL de exportação em CSV de sua própria planilha ou deixe o link padrão.</p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary font-sans">URL do Webhook (Receber Leads)</label>
+                        <input 
+                          type="text" 
+                          value={webhookUrl}
+                          onChange={(e) => setWebhookUrl(e.target.value)}
+                          placeholder="URL para receber dados da planilha"
+                          className="w-full px-4 py-3 bg-slate-50 border border-modern-border rounded-none text-sm font-medium focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all font-sans"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary font-sans">URL de Sincronização (Exportar)</label>
+                        <input 
+                          type="text" 
+                          value={sheetSyncUrl}
+                          onChange={(e) => setSheetSyncUrl(e.target.value)}
+                          placeholder="URL do Web App p/ atualizar sua planilha"
+                          className="w-full px-4 py-3 bg-slate-50 border border-modern-border rounded-none text-sm font-medium focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all font-sans"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pt-6 border-t border-modern-border">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary mb-4 block">Sincronização em Nuvem</label>
+                      {user ? (
+                        <div className="p-4 bg-slate-50 border border-modern-border flex items-center justify-between">
+                          <div className="flex items-center gap-3">
+                            {user.photoURL && <img src={user.photoURL} alt={user.displayName || ''} className="w-8 h-8 rounded-full" referrerPolicy="no-referrer" />}
+                            <div>
+                              <p className="text-xs font-bold text-modern-text">{user.displayName}</p>
+                              <p className="text-[10px] text-emerald-600 font-bold uppercase tracking-tight">Login Ativo</p>
+                            </div>
+                          </div>
+                          <button 
+                            onClick={handleLogout}
+                            className="text-[10px] font-bold uppercase tracking-wider text-rose-500 hover:underline"
+                          >
+                            Sair
+                          </button>
+                        </div>
+                      ) : (
+                        <button 
+                          onClick={handleLogin}
+                          className="w-full py-4 bg-modern-text text-white font-bold text-xs uppercase tracking-widest hover:bg-black transition-all flex items-center justify-center gap-3"
+                        >
+                          <Users size={18} /> Conectar Conta Google
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-8">
+                    <div className="p-5 bg-emerald-50 border border-emerald-100 text-emerald-800 text-[10px] leading-relaxed uppercase font-bold">
+                      <p className="mb-2 flex items-center gap-2 text-xs"><Key size={14}/> Acesso Automático por Domínio:</p>
+                      <p className="normal-case font-medium opacity-80">Ative para que qualquer pessoa com o e-mail da sua empresa (@{user?.email?.split('@')[1]}) veja seus dados sem precisar de convite.</p>
+                    </div>
+
+                    {!user ? (
+                      <div className="text-center py-10 bg-slate-50 border border-dashed border-modern-border">
+                        <p className="text-[10px] font-bold text-modern-secondary uppercase tracking-widest">Faça login para gerenciar acessos</p>
+                      </div>
+                    ) : (
+                      <>
+                        {/* Domain Access Toggle */}
+                        <div className="p-6 bg-slate-50 border border-modern-border flex items-center justify-between">
+                          <div>
+                            <p className="text-[10px] font-black uppercase text-modern-text tracking-widest mb-1">Liberar para Equipe @{user.email?.split('@')[1]}</p>
+                            <p className="text-[9px] font-bold text-modern-secondary uppercase opacity-70">Qualquer um do seu domínio pode acessar</p>
+                          </div>
+                          <button 
+                            onClick={() => toggleDomainAccess(!domainAccessEnabled)}
+                            className={cn(
+                              "w-12 h-6 rounded-full transition-all relative",
+                              domainAccessEnabled ? "bg-emerald-500" : "bg-slate-300"
+                            )}
+                          >
+                            <div className={cn(
+                              "absolute top-1 w-4 h-4 bg-white shadow-sm transition-all",
+                              domainAccessEnabled ? "left-7" : "left-1"
+                            )} />
+                          </button>
+                        </div>
+
+                        {/* SECTION: ACCESS KEY */}
+                        <div className="space-y-4 pt-4 border-t border-modern-border">
+                          <label className="text-[10px] font-black uppercase tracking-wider text-modern-secondary flex items-center justify-between">
+                            Chave para Sócios Externos
+                            {domainAccessEnabled && <span className="text-[8px] bg-emerald-100 text-emerald-700 px-2 py-0.5">Domínio Ativo</span>}
+                          </label>
+                          {myOwnWorkspaceKey ? (
+                            <div className="flex items-center gap-2">
+                              <div className="flex-1 bg-white border border-modern-border px-4 py-3 font-mono text-lg font-bold text-modern-text flex items-center justify-center tracking-widest">
+                                {myOwnWorkspaceKey}
+                              </div>
+                              <button 
+                                onClick={() => copyToClipboard(myOwnWorkspaceKey)}
+                                className="p-4 bg-modern-text text-white hover:bg-black transition-all"
+                                title="Copiar Chave"
+                              >
+                                <Copy size={18} />
+                              </button>
+                            </div>
+                          ) : (
+                            <button 
+                              onClick={generateWorkspaceKey}
+                              disabled={isGeneratingKey}
+                              className="w-full py-4 border-2 border-dashed border-emerald-300 text-emerald-600 font-black text-[10px] uppercase tracking-widest hover:bg-emerald-50 transition-all flex items-center justify-center gap-3"
+                            >
+                              {isGeneratingKey ? "Gerando..." : <><Plus size={16} /> Abrir Workspace</>}
+                            </button>
+                          )}
+                        </div>
+
+                        {/* CONNECTION STATUS */}
+                        <div className="space-y-4 pt-8 border-t border-modern-border">
+                          <label className="text-[10px] font-black uppercase tracking-wider text-modern-secondary border-b border-modern-border pb-2 block">Status da Conexão</label>
+                          
+                          {partnerWorkspaceData || domainWorkspaceData ? (
+                            <div className="p-5 bg-blue-50 border border-blue-200">
+                              <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-3">
+                                  <div className="w-8 h-8 bg-blue-600 flex items-center justify-center text-white">
+                                    <Users size={14} />
+                                  </div>
+                                  <div>
+                                    <p className="text-[10px] font-black text-blue-600 uppercase tracking-widest">Visualizando Dados de:</p>
+                                    <p className="text-xs font-bold text-modern-text">{(partnerWorkspaceData || domainWorkspaceData)?.ownerEmail}</p>
+                                  </div>
+                                </div>
+                                <button 
+                                  onClick={disconnectWorkspace}
+                                  className="text-[10px] font-black text-rose-500 uppercase hover:underline"
+                                >
+                                  Desconectar
+                                </button>
+                              </div>
+                              <p className="text-[9px] mt-3 text-blue-700 font-medium px-1 italic">
+                                {partnerWorkspaceData ? "Conectado via Chave Manual" : `Conectado via Domínio @${user?.email?.split('@')[1]}`}
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="space-y-3">
+                              <div className="flex gap-2">
+                                <input 
+                                  type="text" 
+                                  value={accessKeyInput}
+                                  onChange={(e) => setAccessKeyInput(e.target.value.toUpperCase())}
+                                  placeholder="COLE A CHAVE DO SEU SÓCIO AQUI"
+                                  className="flex-1 px-4 py-3 bg-slate-50 border border-modern-border rounded-none text-sm font-bold focus:outline-none tracking-widest"
+                                />
+                                <button 
+                                  onClick={redeemAccessKey}
+                                  disabled={isLinkingKey || !accessKeyInput}
+                                  className="bg-modern-primary text-white px-6 py-3 font-bold text-xs uppercase tracking-widest hover:bg-modern-primary/90 disabled:opacity-50 transition-all flex items-center gap-2"
+                                >
+                                  {isLinkingKey ? "..." : "Conectar"}
+                                </button>
+                              </div>
+                              {keyError && <p className="text-[10px] font-bold text-rose-500 uppercase tracking-tighter">{keyError}</p>}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-8 bg-slate-50 border-t border-modern-border">
+                <button 
+                  onClick={() => {
+                    localStorage.setItem('crm_webhook_url', webhookUrl);
+                    localStorage.setItem('crm_sheet_sync_url', sheetSyncUrl);
+                    localStorage.setItem('crm_sheet_csv_url', sheetCsvUrl);
+                    setShowSettings(false);
+                  }}
+                  className="w-full bg-modern-text text-white py-4 font-bold text-sm uppercase tracking-widest hover:bg-black transition-all flex items-center justify-center gap-2"
+                >
+                  <CheckCircle2 size={18} /> Pronto
+                </button>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Add Sale Modal */}
+      <AnimatePresence>
+        {showAddSaleModal && (
+          <>
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowAddSaleModal(false)}
+              className="fixed inset-0 z-[60] bg-modern-text/40 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-md bg-white shadow-2xl z-[70] p-8 rounded-2xl border border-modern-border"
+            >
+              <div className="flex items-center justify-between mb-8">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 bg-emerald-100 flex items-center justify-center text-emerald-600 rounded-xl">
+                    <DollarSign size={20} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-modern-text uppercase tracking-widest">
+                      {editingSaleId ? "Editar Venda" : "Registrar Venda"}
+                    </h3>
+                    <p className="text-[10px] font-bold text-modern-secondary uppercase tracking-wider">{selectedClient?.nome}</p>
+                  </div>
+                </div>
+                <button onClick={() => setShowAddSaleModal(false)} className="text-modern-secondary hover:text-modern-text">
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="space-y-6">
+                <div className="space-y-2">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary block">Forma de Pagamento / Canal</label>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setSaleForm({ 
+                        ...saleForm, 
+                        saleType: 'pix'
+                      })}
+                      className={`py-2 text-[10px] font-black uppercase tracking-wider border rounded-lg transition-all ${
+                        !saleForm.saleType || saleForm.saleType === 'pix'
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                          : 'bg-slate-50 text-modern-secondary border-modern-border hover:bg-slate-100'
+                      }`}
+                    >
+                      PIX
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSaleForm({ 
+                        ...saleForm, 
+                        saleType: 'payt'
+                      })}
+                      className={`py-2 text-[10px] font-black uppercase tracking-wider border rounded-lg transition-all ${
+                        saleForm.saleType === 'payt'
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                          : 'bg-slate-50 text-modern-secondary border-modern-border hover:bg-slate-100'
+                      }`}
+                    >
+                      Payt
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary block">Categoria</label>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setSaleForm({ 
+                        ...saleForm, 
+                        category: 'info', 
+                        productName: 'Protocolo Força Natural' 
+                      })}
+                      className={`py-2 text-[10px] font-black uppercase tracking-wider border rounded-lg transition-all ${
+                        saleForm.category === 'info'
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                          : 'bg-slate-50 text-modern-secondary border-modern-border hover:bg-slate-100'
+                      }`}
+                    >
+                      Info Produto
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSaleForm({ 
+                        ...saleForm, 
+                        category: 'nutra', 
+                        productName: 'Vpower 1 pote' 
+                      })}
+                      className={`py-2 text-[10px] font-black uppercase tracking-wider border rounded-lg transition-all ${
+                        saleForm.category === 'nutra'
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                          : 'bg-slate-50 text-modern-secondary border-modern-border hover:bg-slate-100'
+                      }`}
+                    >
+                      Nutra
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary block">Produto Vendido</label>
+                  <select 
+                    value={saleForm.productName}
+                    onChange={(e) => setSaleForm({ ...saleForm, productName: e.target.value })}
+                    className="w-full px-4 py-3 bg-slate-50 border border-modern-border rounded-lg text-sm font-medium focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all cursor-pointer"
+                  >
+                    {(saleForm.category === 'info' ? INFO_PRODUCTS : NUTRA_PRODUCTS).map((p, i) => (
+                      <option key={i} value={p.name}>
+                        {p.name} ({`${(p.commissionRate || 0) * 100}%`})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary block">Valor da Venda (R$)</label>
+                  <input 
+                    type="text" 
+                    value={saleForm.value}
+                    onChange={(e) => setSaleForm({ ...saleForm, value: e.target.value })}
+                    placeholder="Ex: 97,00"
+                    className="w-full px-4 py-3 bg-slate-50 border border-modern-border rounded-lg text-sm font-medium focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary block">Data da Venda</label>
+                    <input 
+                      type="date" 
+                      value={saleForm.date}
+                      onChange={(e) => setSaleForm({ ...saleForm, date: e.target.value })}
+                      className="w-full px-4 py-3 bg-slate-50 border border-modern-border rounded-lg text-sm font-medium focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all cursor-pointer"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-modern-secondary block">Horário</label>
+                    <input 
+                      type="time" 
+                      value={saleForm.time}
+                      onChange={(e) => setSaleForm({ ...saleForm, time: e.target.value })}
+                      className="w-full px-4 py-3 bg-slate-50 border border-modern-border rounded-lg text-sm font-medium focus:outline-none focus:ring-2 focus:ring-modern-primary/20 transition-all cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-4">
+                  <div className="bg-emerald-50 p-4 border border-emerald-100 rounded-xl mb-6">
+                    <div className="flex justify-between items-center">
+                      <p className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider">Sua Comissão Estimada:</p>
+                      <p className="text-lg font-extrabold text-emerald-600">
+                        {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(
+                          (() => {
+                            const valNum = parseFloat(saleForm.value.replace(',', '.')) || 0;
+                            return getManualSaleCommission(saleForm.productName, valNum, saleForm.saleType || 'pix');
+                          })()
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button 
+                    onClick={handleAddSale}
+                    disabled={!saleForm.value}
+                    className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-4 font-bold text-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 rounded-xl shadow-sm"
+                  >
+                    <CheckCircle2 size={18} /> {editingSaleId ? "Salvar Alterações" : "Confirmar Venda"}
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+      {/* WhatsApp Manager Modal */}
+      <AnimatePresence>
+        {showWhatsappManager && (
+          <>
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowWhatsappManager(false)}
+              className="fixed inset-0 z-[100] bg-modern-text/60 backdrop-blur-sm"
+            />
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-6xl bg-white shadow-2xl z-[101] overflow-hidden flex flex-col h-[700px]"
+            >
+              <div className="p-8 border-b border-modern-border flex items-center justify-between bg-slate-50">
+                <div className="flex items-center gap-4">
+                  <div className="w-10 h-10 bg-emerald-600 flex items-center justify-center text-white">
+                    <Phone size={20} />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-black uppercase tracking-tight text-modern-text">Gerenciar WhatsApps</h3>
+                    <p className="text-[10px] font-bold text-modern-secondary uppercase tracking-widest">Configure suas contas de atendimento</p>
+                  </div>
+                </div>
+                <button 
+                  onClick={() => {
+                    setShowWhatsappManager(false);
+                    setWhatsappForm({ name: "", origin: "", color: "#25D366", phoneNumber: "", identifier: "" });
+                  }}
+                  className="w-10 h-10 flex items-center justify-center rounded-none border border-modern-border bg-white text-modern-secondary hover:text-rose-500 transition-colors"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="flex flex-1 overflow-hidden">
+                {/* Left: Form */}
+                <div className="w-[380px] p-8 border-r border-modern-border bg-white overflow-y-auto custom-scrollbar">
+                  <h4 className="text-[10px] font-black uppercase text-modern-secondary tracking-widest mb-6">
+                    {(whatsappForm as any).id ? "Editar Conta" : "Cadastrar Novo"}
+                  </h4>
+                  <div className="space-y-4">
+                    <div>
+                      <label className="text-[10px] font-bold uppercase text-modern-secondary mb-1.5 block">Nome do Atendente</label>
+                      <input 
+                        type="text"
+                        placeholder="Ex: Carlos - Suporte"
+                        value={whatsappForm.name}
+                        onChange={(e) => setWhatsappForm({ ...whatsappForm, name: e.target.value })}
+                        className="w-full bg-slate-50 border border-modern-border px-3 py-2.5 text-xs font-bold text-modern-text focus:outline-none"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="text-[10px] font-bold uppercase text-modern-secondary mb-1.5 block">ID (Número p/ Ícone)</label>
+                        <input 
+                          type="text"
+                          placeholder="Ex: 1"
+                          value={whatsappForm.identifier}
+                          onChange={(e) => setWhatsappForm({ ...whatsappForm, identifier: e.target.value })}
+                          className="w-full bg-slate-50 border border-modern-border px-3 py-2.5 text-xs font-bold text-modern-text focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold uppercase text-modern-secondary mb-1.5 block">Cor</label>
+                        <input 
+                          type="color"
+                          value={whatsappForm.color}
+                          onChange={(e) => setWhatsappForm({ ...whatsappForm, color: e.target.value })}
+                          className="w-full h-[38px] cursor-pointer bg-white border border-modern-border p-1"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold uppercase text-modern-secondary mb-1.5 block">Origem / Canal</label>
+                      <input 
+                        type="text"
+                        placeholder="Ex: Instagram, FB Ads"
+                        value={whatsappForm.origin}
+                        onChange={(e) => setWhatsappForm({ ...whatsappForm, origin: e.target.value })}
+                        className="w-full bg-slate-50 border border-modern-border px-3 py-2.5 text-xs font-bold text-modern-text focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold uppercase text-modern-secondary mb-1.5 block">Telefone (Opcional)</label>
+                      <input 
+                        type="text"
+                        placeholder="Ex: 5511..."
+                        value={whatsappForm.phoneNumber}
+                        onChange={(e) => setWhatsappForm({ ...whatsappForm, phoneNumber: e.target.value })}
+                        className="w-full bg-slate-50 border border-modern-border px-3 py-2.5 text-xs font-bold text-modern-text focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-2 pt-2">
+                      <button 
+                        onClick={saveWhatsappAccount}
+                        disabled={isSavingWhatsapp}
+                        className="w-full bg-emerald-600 text-white py-3 font-black text-xs uppercase tracking-widest hover:bg-emerald-700 transition-all shadow-md shadow-emerald-500/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                      >
+                        {isSavingWhatsapp ? (
+                          <>
+                            <div className="w-4 h-4 border-2 border-white/30 border-t-white animate-spin" />
+                            Salvando...
+                          </>
+                        ) : (whatsappForm as any).id ? "Atualizar Conta" : "Salvar Conta"}
+                      </button>
+                      {(whatsappForm as any).id && (
+                        <button 
+                          onClick={() => setWhatsappForm({ name: "", origin: "", color: "#25D366", phoneNumber: "", identifier: "" })}
+                          className="w-full bg-slate-100 text-modern-secondary py-3 font-black text-xs uppercase tracking-widest hover:bg-slate-200 transition-all"
+                        >
+                          Cancelar Edição
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right: List */}
+                <div className="flex-1 p-8 bg-slate-100/50 overflow-y-auto custom-scrollbar">
+                  <h4 className="text-[10px] font-black uppercase text-modern-secondary tracking-widest mb-6">Contas Ativas ({whatsappAccounts.length})</h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pb-4">
+                    {whatsappAccounts.map(acc => (
+                      <div key={acc.id} className="bg-white border border-modern-border p-5 shadow-sm group hover:border-emerald-500/50 transition-all flex flex-col min-h-[140px]">
+                        <div className="flex items-start justify-between">
+                          <div className="flex items-center gap-4 min-w-0 flex-1">
+                            <div 
+                              className="w-10 h-10 flex items-center justify-center text-white shrink-0 shadow-sm"
+                              style={{ backgroundColor: acc.color }}
+                            >
+                              <span className="text-[11px] font-black">{acc.identifier}</span>
+                            </div>
+                            <div className="min-w-0 flex-1 pr-2">
+                              <p className="text-sm font-black uppercase text-modern-text whitespace-normal break-words leading-tight mb-1">{acc.name}</p>
+                              <p className="text-[9px] font-bold text-modern-secondary uppercase tracking-wider">{acc.origin || 'Sem origem'}</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 transition-all ml-2">
+                            <button 
+                              onClick={() => setWhatsappForm(acc as any)}
+                              className="w-9 h-9 flex items-center justify-center text-modern-secondary hover:text-emerald-600 bg-slate-50 hover:bg-emerald-50 border border-modern-border transition-all"
+                              title="Editar"
+                            >
+                              <Edit size={16} />
+                            </button>
+                            <button 
+                              onClick={() => deleteWhatsappAccount(acc.id)}
+                              className="w-9 h-9 flex items-center justify-center text-modern-secondary hover:text-rose-500 bg-slate-50 hover:bg-rose-50 border border-modern-border transition-all"
+                              title="Excluir"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
+                        </div>
+                        {acc.phoneNumber && (
+                          <div className="mt-3 pt-3 border-t border-slate-100">
+                            <p className="text-[10px] font-bold text-modern-secondary flex items-center gap-2">
+                               <Phone size={12} className="text-emerald-500" /> {acc.phoneNumber}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    {whatsappAccounts.length === 0 && (
+                      <div className="col-span-full text-center py-20 opacity-40">
+                        <Phone size={48} className="mx-auto mb-4 text-modern-secondary" />
+                        <p className="text-xs font-bold uppercase tracking-widest text-modern-secondary italic">Nenhuma conta cadastrada</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
