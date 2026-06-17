@@ -1160,8 +1160,20 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!authReady || !effectiveWorkspaceId) {
-      setWhatsappAccounts([]);
+    if (!authReady) return;
+
+    if (!effectiveWorkspaceId) {
+      // Local fallback for unauthenticated user
+      const saved = localStorage.getItem('crm_local_whatsapp_accounts');
+      if (saved) {
+        try {
+          setWhatsappAccounts(JSON.parse(saved));
+        } catch (e) {
+          console.error("Erro ao carregar contas de WhatsApp locais:", e);
+        }
+      } else {
+        setWhatsappAccounts([]);
+      }
       return;
     }
 
@@ -1177,19 +1189,50 @@ export default function App() {
   }, [authReady, effectiveWorkspaceId]);
 
   const saveWhatsappAccount = async () => {
-    if (!user || !effectiveWorkspaceId) return;
-    
     if (!whatsappForm.name || !whatsappForm.identifier) {
       alert("Por favor, preencha o Nome e o ID (Número p/ Ícone).");
       return;
     }
 
     setIsSavingWhatsapp(true);
-    const id = (whatsappForm as any).id || Math.random().toString(36).substr(2, 9);
+    const id = (whatsappForm as any).id || Math.random().toString(36).substring(2, 11);
     const newAcc: WhatsAppAccount = {
       ...whatsappForm,
       id
     } as WhatsAppAccount;
+
+    if (!user || !effectiveWorkspaceId) {
+      // Local storage fallback for unauthenticated user
+      try {
+        const saved = localStorage.getItem('crm_local_whatsapp_accounts');
+        let currentList: any[] = [];
+        if (saved) {
+          try { currentList = JSON.parse(saved); } catch (e) { console.error(e); }
+        }
+        currentList = currentList.filter(acc => acc.id !== id);
+        currentList.unshift({
+          ...newAcc,
+          createdAt: new Date().toISOString()
+        });
+        localStorage.setItem('crm_local_whatsapp_accounts', JSON.stringify(currentList));
+        setWhatsappAccounts(currentList);
+        
+        setWhatsappForm({
+          name: "",
+          origin: "",
+          color: "#25D366",
+          phoneNumber: "",
+          identifier: ""
+        });
+        alert("Conta de WhatsApp registrada localmente com sucesso! Conecte-se com o Google nas configurações para sincronizar na nuvem.");
+      } catch (err) {
+        console.error("Local save error:", err);
+        alert("Erro ao salvar conta localmente.");
+      } finally {
+        setIsSavingWhatsapp(false);
+      }
+      return;
+    }
 
     try {
       await setDoc(doc(db, `users/${effectiveWorkspaceId}/whatsappAccounts`, id), {
@@ -1203,19 +1246,31 @@ export default function App() {
         phoneNumber: "",
         identifier: ""
       });
-      // Don't close immediately so user can see it's done if they have more to add? 
-      // Actually common pattern is to just keep it open or show success.
-      // Let's just reset the form and show the list.
     } catch (error) {
+      alert("Erro ao salvar conta no Firestore. Verifique sua conexão ou permissão.");
       handleFirestoreError(error, OperationType.WRITE, `users/${effectiveWorkspaceId}/whatsappAccounts/${id}`);
-      alert("Erro ao salvar conta. Verifique sua conexão.");
     } finally {
       setIsSavingWhatsapp(false);
     }
   };
 
   const deleteWhatsappAccount = async (id: string) => {
-    if (!user || !effectiveWorkspaceId) return;
+    if (!user || !effectiveWorkspaceId) {
+      try {
+        const saved = localStorage.getItem('crm_local_whatsapp_accounts');
+        if (saved) {
+          let currentList: any[] = JSON.parse(saved);
+          currentList = currentList.filter(acc => acc.id !== id);
+          localStorage.setItem('crm_local_whatsapp_accounts', JSON.stringify(currentList));
+          setWhatsappAccounts(currentList);
+          alert("Conta removida localmente.");
+        }
+      } catch (err) {
+        console.error(err);
+      }
+      return;
+    }
+
     try {
       await deleteDoc(doc(db, `users/${effectiveWorkspaceId}/whatsappAccounts`, id));
     } catch (error) {
@@ -5158,6 +5213,23 @@ export default function App() {
                   <X size={20} />
                 </button>
               </div>
+
+              {!user && (
+                <div className="px-8 py-3.5 bg-amber-50 border-b border-amber-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-amber-800 shrink-0">
+                  <div className="flex items-center gap-2.5">
+                    <AlertCircle size={15} className="text-amber-600 shrink-0" />
+                    <p className="text-[10px] font-bold uppercase tracking-wider leading-none">
+                      Aviso: Você não iniciou sessão no Google. As contas de WhatsApp serão salvas apenas localmente neste navegador.
+                    </p>
+                  </div>
+                  <button
+                    onClick={handleLogin}
+                    className="bg-amber-600 hover:bg-amber-700 text-white text-[9px] font-black uppercase tracking-widest px-3 py-1.5 transition-all flex items-center gap-1.5 self-start sm:self-auto"
+                  >
+                    <Users size={12} /> Conectar Conta Google
+                  </button>
+                </div>
+              )}
 
               <div className="flex flex-1 overflow-hidden">
                 {/* Left: Form */}
